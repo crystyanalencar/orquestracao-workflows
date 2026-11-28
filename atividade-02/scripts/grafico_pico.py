@@ -15,11 +15,22 @@ def ler(caminho):
     if not linhas:
         raise SystemExit(f"CSV vazio: {caminho}")
     t0 = datetime.fromisoformat(linhas[0]["timestamp"])
-    t = [(datetime.fromisoformat(r["timestamp"]) - t0).total_seconds() for r in linhas]
-    demanda = [int(r["queued"]) + int(r["running"]) for r in linhas]
-    ativos = [int(r["ativos"]) for r in linhas]
-    esvaziando = [int(r["esvaziando"]) > 0 for r in linhas]
-    return t, demanda, ativos, esvaziando
+    t, demanda, ativos, esvaziando, t_erros = [], [], [], [], []
+    for r in linhas:
+        ts = (datetime.fromisoformat(r["timestamp"]) - t0).total_seconds()
+        campos = [r[c] for c in ("queued", "running", "ativos", "esvaziando")]
+        if any(c in ("", None) for c in campos):
+            # linha de erro do laco: numericos vazios, so marca o instante
+            if r.get("acao") == "erro":
+                t_erros.append(ts)
+            continue
+        t.append(ts)
+        demanda.append(int(campos[0]) + int(campos[1]))
+        ativos.append(int(campos[2]))
+        esvaziando.append(int(campos[3]) > 0)
+    if not t:
+        raise SystemExit(f"CSV sem linhas com dados: {caminho}")
+    return t, demanda, ativos, esvaziando, t_erros
 
 
 def faixas(t, esvaziando):
@@ -42,7 +53,7 @@ def desenhar(caminho_csv, caminho_png):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    t, demanda, ativos, esvaziando = ler(caminho_csv)
+    t, demanda, ativos, esvaziando, t_erros = ler(caminho_csv)
     fig, ax1 = plt.subplots(figsize=(10, 5), dpi=120)
     ax1.plot(t, demanda, color="#1f77b4", lw=2, label="Demanda (queued + running)")
     ax1.set_xlabel("Tempo desde o inicio (s)")
@@ -51,11 +62,13 @@ def desenhar(caminho_csv, caminho_png):
     ax2 = ax1.twinx()
     ax2.step(t, ativos, where="post", color="#d62728", lw=2, label="Workers ativos")
     ax2.set_ylabel("Workers ativos")
-    ax2.set_ylim(0, 5)
+    ax2.set_ylim(0, 5.5)
     ax2.set_yticks(range(0, 6))
     for k, (a, b) in enumerate(faixas(t, esvaziando)):
         ax1.axvspan(a, b, color="#999999", alpha=0.25, label="Esvaziando" if k == 0 else None)
-    h1, l1 = ax1.get_legend_handles_labels()
+    for k, te in enumerate(t_erros):
+        ax1.axvline(te, color="red", lw=0.8, label="Erro do autoscaler" if k == 0 else None)
+    h1, l1 =ax1.get_legend_handles_labels()
     h2, l2 = ax2.get_legend_handles_labels()
     ax1.legend(h1 + h2, l1 + l2, loc="upper right")
     ax1.set_title("Autoscaling durante o pico")

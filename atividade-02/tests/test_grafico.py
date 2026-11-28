@@ -16,6 +16,8 @@ CSV = """timestamp,queued,running,desejado,ativos,esvaziando,acao,worker
 2026-11-28T12:00:10-03:00,3,3,5,3,0,manter,
 2026-11-28T12:00:15-03:00,0,5,5,5,0,manter,
 2026-11-28T12:00:20-03:00,0,1,1,5,2,esvaziar,w5
+2026-11-28T12:00:20-03:00,0,1,1,4,1,remover,w5
+2026-11-28T12:00:22-03:00,,,,,,erro,"RuntimeError: falhou, tente"
 2026-11-28T12:00:25-03:00,0,0,1,1,0,manter,
 """
 

@@ -13,6 +13,8 @@ timestamp,queued,running,desejado,ativos,esvaziando,acao,worker
 2026-11-28T12:00:55-03:00,0,1,1,4,3,esvaziar,w3
 2026-11-28T12:01:00-03:00,0,0,1,4,3,manter,
 2026-11-28T12:01:05-03:00,0,0,1,3,2,remover,w5
+2026-11-28T12:01:05-03:00,0,0,1,3,2,manter,
+2026-11-28T12:01:07-03:00,,,,,,erro,"RuntimeError: docker falhou, tente de novo"
 2026-11-28T12:01:10-03:00,0,0,1,2,1,remover,w4
 2026-11-28T12:01:15-03:00,0,0,1,1,0,remover,w3
 2026-11-28T12:01:20-03:00,0,0,1,1,0,manter,
