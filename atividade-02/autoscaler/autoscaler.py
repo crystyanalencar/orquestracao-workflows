@@ -111,18 +111,25 @@ class Autoscaler:
             if nodo not in existentes:
                 del self._esvaziando[nodo]
 
-        eventos = self._acompanhar_esvaziamentos(agora, workers)
+        d = desejado(queued, running, self._concorrencia, self._minimo, self._maximo)
+
+        def registrar(acao: str, worker: str) -> None:
+            # Contagens do momento do registro: cada evento sai na hora em que acontece.
+            ativos_agora = sum(1 for w in workers if w.nodo not in self._esvaziando)
+            self._registrar(queued, running, d, ativos_agora, len(self._esvaziando), acao, worker)
+
+        self._acompanhar_esvaziamentos(agora, workers, registrar)
 
         ativos = [w for w in workers if w.nodo not in self._esvaziando]
         estado = Estado(len(ativos), len(self._esvaziando), self._abaixo_desde)
         dec = decidir(queued, running, estado, agora, self._espera,
                       self._concorrencia, self._minimo, self._maximo)
         self._abaixo_desde = dec.abaixo_desde
-        acao, alvo, n_ativos = dec.acao, "", len(ativos)
+        acao, alvo = dec.acao, ""
 
         if acao == "subir":
             self._docker.escalar(dec.alvo_ativos + len(self._esvaziando))
-            n_ativos = dec.alvo_ativos
+            workers = self._docker.workers()
         elif acao == "esvaziar":
             escolhido = self._menos_ocupado(ativos)
             if escolhido is None:
@@ -132,34 +139,64 @@ class Autoscaler:
             else:
                 self._cancelar_consumo(escolhido)
                 self._esvaziando[escolhido.nodo] = (escolhido, agora)
-                alvo, n_ativos = escolhido.container, n_ativos - 1
+                alvo = escolhido.container
         elif acao == "cancelar_esvaziamento":
             # Devolve o que está esvaziando há menos tempo (o mais provável de ainda ter vaga).
             nodo, (w, _) = max(self._esvaziando.items(), key=lambda kv: kv[1][1])
-            self._celery.retomar_consumo(w)
-            del self._esvaziando[nodo]
-            alvo, n_ativos = w.container, n_ativos + 1
+            try:
+                self._celery.retomar_consumo(w)
+                del self._esvaziando[nodo]
+                alvo = w.container
+            except Exception as exc:
+                # O worker não voltou à fila: a subida não pode ficar esperando por ele.
+                # Ele segue esvaziando (sai quando ocioso ou no limite) e sobe container novo.
+                _avisar(f"retomar_consumo falhou em {w.container}: {exc}; subindo container novo")
+                registrar("erro", f"{w.container}: retomar_consumo falhou: {type(exc).__name__}: {exc}")
+                acao = "subir"
+                self._docker.escalar(d + len(self._esvaziando))
+                workers = self._docker.workers()
 
-        d = desejado(queued, running, self._concorrencia, self._minimo, self._maximo)
-        for acao_ev, w in eventos:
-            self._registrar(queued, running, d, n_ativos, len(self._esvaziando), acao_ev, w.container)
-        self._registrar(queued, running, d, n_ativos, len(self._esvaziando), acao, alvo)
+        registrar(acao, alvo)
 
-    def _acompanhar_esvaziamentos(self, agora: float, workers: list[Worker]) -> list[tuple[str, Worker]]:
-        """Remove quem terminou de esvaziar; aborta quem passou do limite."""
-        eventos = []
+    def _acompanhar_esvaziamentos(self, agora: float, workers: list[Worker],
+                                  registrar: Callable[[str, str], None]) -> None:
+        """Remove quem terminou de esvaziar; aborta quem passou do limite.
+
+        Nenhuma falha aqui interrompe o ciclo: a decisão de subir nunca fica refém
+        de um worker que não responde.
+        """
         for nodo, (w, inicio) in list(self._esvaziando.items()):
             ocup = self._celery.ocupacao(w)
             if ocup == 0:
-                self._docker.remover(w)
+                try:
+                    self._docker.remover(w)
+                except Exception as exc:
+                    # Continua esvaziando; nova tentativa no próximo ciclo.
+                    _avisar(f"remover falhou em {w.container}: {exc}")
+                    registrar("erro", f"{w.container}: remover falhou: {type(exc).__name__}: {exc}")
+                    continue
                 del self._esvaziando[nodo]
                 workers.remove(w)
-                eventos.append(("remover", w))
+                registrar("remover", w.container)
             elif agora - inicio >= self._limite:
-                self._celery.retomar_consumo(w)
                 del self._esvaziando[nodo]
-                eventos.append(("esvaziamento_abortado", w))
-        return eventos
+                try:
+                    self._celery.retomar_consumo(w)
+                    registrar("esvaziamento_abortado", w.container)
+                except Exception as exc:
+                    # Celery inacessível e consumo cancelado: capacidade inútil. Remove o
+                    # container; docker stop -t 120 faz desligamento a quente, então task
+                    # que ainda esteja rodando termina.
+                    _avisar(f"retomar_consumo falhou em {w.container}: {exc}; removendo")
+                    registrar("esvaziamento_abortado",
+                              f"{w.container}: retomar_consumo falhou: {type(exc).__name__}: {exc}")
+                    try:
+                        self._docker.remover(w)
+                        workers.remove(w)
+                        registrar("remover", w.container)
+                    except Exception as exc2:
+                        _avisar(f"remover falhou em {w.container}: {exc2}")
+                        registrar("erro", f"{w.container}: remover falhou: {type(exc2).__name__}: {exc2}")
 
     def _menos_ocupado(self, ativos: list[Worker]) -> Optional[Worker]:
         """Ativo com menor ocupação conhecida; quem não respondeu (None) não é candidato."""

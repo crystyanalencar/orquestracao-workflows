@@ -19,6 +19,7 @@ class FakeDocker:
         self.lista = []
         self.escalados = []
         self.removidos = []
+        self.falha_escalar = None
         for _ in range(n):
             self._novo()
 
@@ -31,6 +32,8 @@ class FakeDocker:
         return list(self.lista)
 
     def escalar(self, total):
+        if self.falha_escalar:
+            raise self.falha_escalar
         self.escalados.append(total)
         while len(self.lista) < total:
             self._novo()
@@ -46,6 +49,7 @@ class FakeCelery:
         self.por_nodo = {}
         self.cancelados = []
         self.retomados = []
+        self.falha_retomar = None
 
     def ocupacao(self, worker):
         return self.por_nodo.get(worker.nodo, self.padrao)
@@ -54,6 +58,8 @@ class FakeCelery:
         self.cancelados.append(worker)
 
     def retomar_consumo(self, worker):
+        if self.falha_retomar:
+            raise self.falha_retomar
         self.retomados.append(worker)
 
 
@@ -195,3 +201,56 @@ def test_todo_ciclo_registra_uma_linha_com_as_colunas():
     assert set(linhas[0]) == {"timestamp", "queued", "running", "desejado",
                               "ativos", "esvaziando", "acao", "worker"}
     assert linhas[0]["acao"] == "manter"
+
+
+def test_aborto_com_retomar_falhando_remove_e_segue():
+    a, meta, docker, celery, linhas, relogio = montar(5, ocupacao=1)
+    a.iniciar()
+    ciclo_em(a, relogio, 0)
+    ciclo_em(a, relogio, 60)
+    alvo = celery.cancelados[0]
+    celery.falha_retomar = RuntimeError("celery fora")
+
+    ciclo_em(a, relogio, 660)
+    abortos = [l for l in linhas if l["acao"] == "esvaziamento_abortado"]
+    assert len(abortos) == 1
+    assert alvo.container in abortos[0]["worker"] and "celery fora" in abortos[0]["worker"]
+    assert docker.removidos == [alvo]
+    assert linhas[-1]["acao"] != "erro"  # a decisão do ciclo ainda rodou
+
+    meta.valor = (15, 0)  # pico depois: a subida não fica travada
+    ciclo_em(a, relogio, 665)
+    assert docker.escalados == [5]
+    assert linhas[-1]["acao"] == "subir"
+
+
+def test_cancelar_esvaziamento_com_retomar_falhando_sobe_container():
+    a, meta, docker, celery, linhas, relogio = montar(5, ocupacao=1)
+    a.iniciar()
+    ciclo_em(a, relogio, 0)
+    ciclo_em(a, relogio, 60)  # 4 ativos + 1 esvaziando
+    celery.falha_retomar = RuntimeError("celery fora")
+
+    meta.valor = (10, 0)  # desejado 5
+    ciclo_em(a, relogio, 65)
+    assert docker.escalados == [6]  # 5 ativos + o que segue esvaziando
+    assert linhas[-1]["acao"] == "subir"
+    assert linhas[-1]["ativos"] == 5 and linhas[-1]["esvaziando"] == 1
+
+    ciclo_em(a, relogio, 70)  # capacidade atendida: não insiste no worker quebrado
+    assert docker.escalados == [6]
+    assert linhas[-1]["acao"] == "manter"
+
+
+def test_evento_registrado_mesmo_se_o_resto_do_ciclo_falha():
+    a, meta, docker, celery, linhas, relogio = montar(5, ocupacao=0)
+    a.iniciar()
+    ciclo_em(a, relogio, 0)
+    ciclo_em(a, relogio, 60)
+    alvo = celery.cancelados[0]
+
+    meta.valor = (15, 0)
+    docker.falha_escalar = RuntimeError("compose fora")
+    ciclo_em(a, relogio, 65)  # remove o ocioso e depois falha ao subir
+    assert [l["acao"] for l in linhas[-2:]] == ["remover", "erro"]
+    assert linhas[-2]["worker"] == alvo.container
