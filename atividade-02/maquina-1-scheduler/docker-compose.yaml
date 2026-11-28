@@ -185,7 +185,6 @@ services:
       - -c
       - |
         mkdir -p /opt/airflow/logs
-        chown -R "${AIRFLOW_UID:-50000}:0" /opt/airflow/logs
         airflow db migrate
         airflow users create \
           --username ${_AIRFLOW_WWW_USER_USERNAME:-airflow} \
@@ -194,6 +193,10 @@ services:
           --lastname User \
           --role Admin \
           --email admin@example.com
+        # chown por ÚLTIMO: os comandos acima, como root, criam logs/scheduler/<data>/
+        # como root, e o processador de DAGs (UID 50000) falharia ao gravar ali
+        # (PermissionError: a DAG nunca seria registrada).
+        chown -R "${AIRFLOW_UID:-50000}:0" /opt/airflow/logs
     restart: "no"   # não reinicia: é uma tarefa de uma vez só
 
   # ---------------------------------------------------------------------------
