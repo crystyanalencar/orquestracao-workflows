@@ -1,0 +1,342 @@
+"""Autoscaler dos workers Celery: laço de controle com adaptadores injetáveis.
+
+A cada ciclo lê a demanda no banco de metadados do Airflow, aplica a regra pura
+(`regra.decidir`) e age no Docker e no Celery. Descer nunca mata task em execução:
+o worker escolhido primeiro para de consumir a fila (cancel_consumer), e só é
+removido quando `active` e `reserved` ficam vazios. Cada worker está `ativo` ou
+`esvaziando`; o esvaziamento não trava o laço.
+
+Só usa a biblioteca padrão e psycopg2 (importado sob demanda), para rodar tanto na
+imagem do Airflow (testes) quanto numa imagem Alpine mínima.
+"""
+from __future__ import annotations
+
+import csv
+import json
+import os
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, Optional, Protocol
+
+from regra import Estado, decidir, desejado
+
+COLUNAS = ["timestamp", "queued", "running", "desejado", "ativos", "esvaziando", "acao", "worker"]
+
+
+@dataclass(frozen=True)
+class Worker:
+    container: str   # nome do container
+    nodo: str        # "celery@<hostname>"
+
+
+class Metadados(Protocol):
+    def demanda(self) -> tuple[int, int]: ...            # (queued, running) em task_instance
+
+
+class Docker(Protocol):
+    def workers(self) -> list[Worker]: ...                # containers do airflow-worker em execução
+    def escalar(self, total: int) -> None: ...            # compose up --scale airflow-worker=total
+    def remover(self, worker: Worker) -> None: ...        # docker stop -t 120 + docker rm
+
+
+class Celery(Protocol):
+    def ocupacao(self, worker: Worker) -> Optional[int]: ...  # active + reserved; None se não respondeu
+    def cancelar_consumo(self, worker: Worker) -> None: ...
+    def retomar_consumo(self, worker: Worker) -> None: ...
+
+
+def _avisar(msg: str) -> None:
+    print(f"[autoscaler] {msg}", file=sys.stderr, flush=True)
+
+
+class Autoscaler:
+    def __init__(self, metadados: Metadados, docker: Docker, celery: Celery,
+                 registro: Callable[[dict], None], relogio: Callable[[], float] = time.monotonic,
+                 limite_esvaziamento: float = 600.0, espera: float = 60.0,
+                 concorrencia: int = 2, minimo: int = 1, maximo: int = 5):
+        self._meta = metadados
+        self._docker = docker
+        self._celery = celery
+        self._registro = registro
+        self._relogio = relogio
+        self._limite = limite_esvaziamento
+        self._espera = espera
+        self._concorrencia = concorrencia
+        self._minimo = minimo
+        self._maximo = maximo
+        self._esvaziando: dict[str, tuple[Worker, float]] = {}  # nodo -> (worker, início)
+        self._abaixo_desde: Optional[float] = None
+
+    # ------------------------------------------------------------------ partida
+    def iniciar(self) -> None:
+        """Devolve todo worker à fila e garante pelo menos um de pé.
+
+        Se o autoscaler anterior morreu no meio de um esvaziamento, o worker ficou
+        sem consumir a fila; o add_consumer aqui desfaz isso.
+        """
+        self._esvaziando.clear()
+        self._abaixo_desde = None
+        workers = self._docker.workers()
+        for w in workers:
+            try:
+                self._celery.retomar_consumo(w)
+            except Exception as exc:  # um worker que não responde não impede a partida
+                _avisar(f"retomar_consumo falhou em {w.container}: {exc}")
+        if not workers:
+            self._docker.escalar(self._minimo)
+
+    # ------------------------------------------------------------------- ciclo
+    def ciclo(self) -> None:
+        """Um passo do laço. Nunca levanta exceção: falha vira linha com acao='erro'."""
+        try:
+            self._passo()
+        except Exception as exc:
+            try:
+                self._registrar(None, None, None, None, None, "erro", f"{type(exc).__name__}: {exc}")
+            except Exception as exc2:
+                _avisar(f"falha ao registrar erro: {exc2} (erro original: {exc})")
+
+    def _passo(self) -> None:
+        agora = self._relogio()
+        queued, running = self._meta.demanda()
+        workers = self._docker.workers()
+        existentes = {w.nodo for w in workers}
+
+        # Container que sumiu por fora (down, crash) deixa de estar esvaziando.
+        for nodo in list(self._esvaziando):
+            if nodo not in existentes:
+                del self._esvaziando[nodo]
+
+        eventos = self._acompanhar_esvaziamentos(agora, workers)
+
+        ativos = [w for w in workers if w.nodo not in self._esvaziando]
+        estado = Estado(len(ativos), len(self._esvaziando), self._abaixo_desde)
+        dec = decidir(queued, running, estado, agora, self._espera,
+                      self._concorrencia, self._minimo, self._maximo)
+        self._abaixo_desde = dec.abaixo_desde
+        acao, alvo, n_ativos = dec.acao, "", len(ativos)
+
+        if acao == "subir":
+            self._docker.escalar(dec.alvo_ativos + len(self._esvaziando))
+            n_ativos = dec.alvo_ativos
+        elif acao == "esvaziar":
+            escolhido = self._menos_ocupado(ativos)
+            if escolhido is None:
+                # Nenhum ativo respondeu: não esvazia às cegas; tenta de novo no próximo ciclo.
+                acao = "manter"
+                self._abaixo_desde = estado.abaixo_desde
+            else:
+                self._cancelar_consumo(escolhido)
+                self._esvaziando[escolhido.nodo] = (escolhido, agora)
+                alvo, n_ativos = escolhido.container, n_ativos - 1
+        elif acao == "cancelar_esvaziamento":
+            # Devolve o que está esvaziando há menos tempo (o mais provável de ainda ter vaga).
+            nodo, (w, _) = max(self._esvaziando.items(), key=lambda kv: kv[1][1])
+            self._celery.retomar_consumo(w)
+            del self._esvaziando[nodo]
+            alvo, n_ativos = w.container, n_ativos + 1
+
+        d = desejado(queued, running, self._concorrencia, self._minimo, self._maximo)
+        for acao_ev, w in eventos:
+            self._registrar(queued, running, d, n_ativos, len(self._esvaziando), acao_ev, w.container)
+        self._registrar(queued, running, d, n_ativos, len(self._esvaziando), acao, alvo)
+
+    def _acompanhar_esvaziamentos(self, agora: float, workers: list[Worker]) -> list[tuple[str, Worker]]:
+        """Remove quem terminou de esvaziar; aborta quem passou do limite."""
+        eventos = []
+        for nodo, (w, inicio) in list(self._esvaziando.items()):
+            ocup = self._celery.ocupacao(w)
+            if ocup == 0:
+                self._docker.remover(w)
+                del self._esvaziando[nodo]
+                workers.remove(w)
+                eventos.append(("remover", w))
+            elif agora - inicio >= self._limite:
+                self._celery.retomar_consumo(w)
+                del self._esvaziando[nodo]
+                eventos.append(("esvaziamento_abortado", w))
+        return eventos
+
+    def _menos_ocupado(self, ativos: list[Worker]) -> Optional[Worker]:
+        """Ativo com menor ocupação conhecida; quem não respondeu (None) não é candidato."""
+        candidatos = []
+        for w in ativos:
+            ocup = self._celery.ocupacao(w)
+            if ocup is not None:
+                candidatos.append((ocup, w.container, w))
+        return min(candidatos)[2] if candidatos else None
+
+    def _cancelar_consumo(self, w: Worker) -> None:
+        try:
+            self._celery.cancelar_consumo(w)
+        except Exception:
+            # Não sabemos se o cancel chegou: devolve à fila para não ficar parado contado como ativo.
+            try:
+                self._celery.retomar_consumo(w)
+            except Exception as exc:
+                _avisar(f"retomar_consumo apos falha em {w.container}: {exc}")
+            raise
+
+    def _registrar(self, queued, running, d, ativos, esvaziando, acao, worker) -> None:
+        self._registro({
+            "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "queued": queued, "running": running, "desejado": d,
+            "ativos": ativos, "esvaziando": esvaziando,
+            "acao": acao, "worker": worker,
+        })
+
+
+# =============================================================================
+# Adaptadores reais (sem teste unitário; exercitados ao vivo na Task 7)
+# =============================================================================
+TIMEOUT = 30
+APP_CELERY = "airflow.providers.celery.executors.celery_executor.app"
+
+
+def _rodar(cmd: list[str], timeout: float = TIMEOUT) -> str:
+    return subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=timeout).stdout
+
+
+class MetadadosPg:
+    """Mesma base da consulta do KEDA no Helm chart: task_instance em queued/running."""
+
+    SQL = ("SELECT count(*) FILTER (WHERE state = 'queued'), "
+           "count(*) FILTER (WHERE state = 'running') FROM task_instance")
+
+    def __init__(self, dsn: str):
+        self._dsn = dsn
+
+    def demanda(self) -> tuple[int, int]:
+        import psycopg2  # sob demanda: os testes unitários não precisam de banco
+
+        conn = psycopg2.connect(self._dsn, connect_timeout=10)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(self.SQL)
+                queued, running = cur.fetchone()
+            return int(queued), int(running)
+        finally:
+            conn.close()
+
+
+class DockerCli:
+    """Workers dinâmicos do projeto compose `airflow-workers`."""
+
+    SERVICO = "airflow-worker"
+
+    def __init__(self, atividade_dir: str):
+        arquivo = f"{atividade_dir}/maquina-2-workers/docker-compose-workers-dinamicos.yaml"
+        self._compose = ["docker", "compose", "-p", "airflow-workers", "-f", arquivo]
+        self._hostnames: dict[str, str] = {}
+
+    def workers(self) -> list[Worker]:
+        saida = _rodar(self._compose + ["ps", "--format", "json"]).strip()
+        # Compose v2 imprime um array JSON ou um objeto por linha, conforme a versão.
+        if not saida:
+            itens = []
+        elif saida.startswith("["):
+            itens = json.loads(saida)
+        else:
+            itens = [json.loads(l) for l in saida.splitlines() if l.strip()]
+        nomes = sorted(i["Name"] for i in itens
+                       if i.get("Service") == self.SERVICO and i.get("State") == "running")
+        return [Worker(n, f"celery@{self._hostname(n)}") for n in nomes]
+
+    def _hostname(self, container: str) -> str:
+        if container not in self._hostnames:
+            self._hostnames[container] = _rodar(
+                ["docker", "inspect", "-f", "{{.Config.Hostname}}", container]).strip()
+        return self._hostnames[container]
+
+    def escalar(self, total: int) -> None:
+        _rodar(self._compose + ["up", "-d", "--no-recreate", "--scale",
+                                f"{self.SERVICO}={total}", self.SERVICO], timeout=180)
+
+    def remover(self, worker: Worker) -> None:
+        # stop -t 120: folga do desligamento a quente; o timeout do subprocess cobre essa espera.
+        _rodar(["docker", "stop", "-t", "120", worker.container], timeout=180)
+        _rodar(["docker", "rm", worker.container])
+        self._hostnames.pop(worker.container, None)
+
+
+class CeleryCli:
+    """Fala com cada worker pelo próprio container (docker exec ... celery)."""
+
+    def _cmd(self, worker: Worker, *args: str) -> list[str]:
+        return ["docker", "exec", worker.container, "celery", "--app", APP_CELERY,
+                *args, "-d", worker.nodo]
+
+    def _contar(self, worker: Worker, tipo: str) -> Optional[int]:
+        try:
+            r = subprocess.run(self._cmd(worker, "inspect", tipo, "--json", "--timeout", "5"),
+                               capture_output=True, text=True, timeout=TIMEOUT)
+            payload = json.loads(r.stdout.strip() or "{}")
+        except (subprocess.SubprocessError, OSError, ValueError):
+            return None
+        itens = payload.get(worker.nodo) if isinstance(payload, dict) else None
+        return len(itens) if isinstance(itens, list) else None
+
+    def ocupacao(self, worker: Worker) -> Optional[int]:
+        ativos = self._contar(worker, "active")
+        if ativos is None:
+            return None
+        reservados = self._contar(worker, "reserved")
+        if reservados is None:
+            return None
+        return ativos + reservados
+
+    def cancelar_consumo(self, worker: Worker) -> None:
+        _rodar(self._cmd(worker, "control", "cancel_consumer", "default"))
+
+    def retomar_consumo(self, worker: Worker) -> None:
+        _rodar(self._cmd(worker, "control", "add_consumer", "default"))
+
+
+# =============================================================================
+# Principal
+# =============================================================================
+def registro_padrao(caminho_csv: Path) -> Callable[[dict], None]:
+    """Linha legível no stdout e linha no CSV (cabeçalho só na criação)."""
+    caminho_csv.parent.mkdir(parents=True, exist_ok=True)
+
+    def escrever(linha: dict) -> None:
+        print(f"{linha['timestamp']} queued={linha['queued']} running={linha['running']} "
+              f"desejado={linha['desejado']} ativos={linha['ativos']} "
+              f"esvaziando={linha['esvaziando']} acao={linha['acao']} worker={linha['worker']}",
+              flush=True)
+        novo = not caminho_csv.exists() or caminho_csv.stat().st_size == 0
+        with caminho_csv.open("a", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=COLUNAS)
+            if novo:
+                w.writeheader()
+            w.writerow({k: ("" if linha[k] is None else linha[k]) for k in COLUNAS})
+
+    return escrever
+
+
+def main() -> None:
+    atividade_dir = os.environ["ATIVIDADE_DIR"]
+    dsn = os.environ["METADADOS_DSN"]
+    intervalo = float(os.environ.get("INTERVALO", "5"))
+
+    a = Autoscaler(MetadadosPg(dsn), DockerCli(atividade_dir), CeleryCli(),
+                   registro_padrao(Path(atividade_dir) / "autoscaler" / "saida" / "autoscaler.csv"))
+    while True:  # a partida só segue com o Docker respondendo
+        try:
+            a.iniciar()
+            break
+        except Exception as exc:
+            _avisar(f"iniciar falhou, nova tentativa em {intervalo}s: {exc}")
+            time.sleep(intervalo)
+    while True:
+        inicio = time.monotonic()
+        a.ciclo()
+        time.sleep(max(0.0, intervalo - (time.monotonic() - inicio)))
+
+
+if __name__ == "__main__":
+    main()
