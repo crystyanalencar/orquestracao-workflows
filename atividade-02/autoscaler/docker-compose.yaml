@@ -1,0 +1,60 @@
+# =============================================================================
+# ATIVIDADE 02 — AUTOSCALER dos workers dinâmicos
+# =============================================================================
+#
+# A cada INTERVALO segundos lê a demanda no banco de metadados do Airflow
+# (task_instance em queued/running), decide quantos workers são necessários e
+# sobe ou esvazia workers do ../maquina-2-workers/docker-compose-workers-dinamicos.yaml.
+# Cada ciclo vira uma linha em saida/autoscaler.csv (e no "docker logs").
+#
+# Pré-requisito: a Máquina 1 no ar. Os workers dinâmicos não precisam estar de
+# pé: na partida o autoscaler garante pelo menos um.
+#
+# Como usar (dentro da pasta atividade-02/, por causa do ATIVIDADE_DIR):
+#   ATIVIDADE_DIR=$PWD docker compose -f autoscaler/docker-compose.yaml up -d --build
+#   docker logs -f airflow-autoscaler
+#   ATIVIDADE_DIR=$PWD docker compose -f autoscaler/docker-compose.yaml down
+#
+# Por que ATIVIDADE_DIR? O autoscaler roda "docker compose" de dentro do
+# container, mas quem executa é o Docker do host: os caminhos relativos do
+# compose dos workers (../comum, ../maquina-1-scheduler/dags) são resolvidos
+# como caminhos do HOST. Montando a pasta no MESMO caminho absoluto dentro do
+# container, o caminho que o autoscaler enxerga é o mesmo que o host enxerga.
+# =============================================================================
+
+name: airflow-autoscaler
+
+services:
+  autoscaler:
+    build: .
+    container_name: airflow-autoscaler
+
+    volumes:
+      # Socket do Docker do host: é por ele que o autoscaler cria e remove workers.
+      # ATENÇÃO: acesso ao socket equivale a root no host (dá para subir qualquer
+      # container, montando qualquer pasta). Aceitável neste laboratório local;
+      # em produção, usar a API de um orquestrador (ex.: KEDA no Kubernetes) ou
+      # um proxy do socket que libere só as chamadas necessárias.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # A pasta da atividade no mesmo caminho do host (veja o cabeçalho).
+      - ${ATIVIDADE_DIR:?rode com ATIVIDADE_DIR=$PWD a partir de atividade-02}:${ATIVIDADE_DIR}
+
+    environment:
+      ATIVIDADE_DIR: ${ATIVIDADE_DIR}
+      # Banco de metadados da Máquina 1 (leitura de task_instance).
+      METADADOS_DSN: postgresql://airflow:airflow@airflow-postgres:5432/airflow
+      # Segundos entre ciclos.
+      INTERVALO: "5"
+      # Horário local no CSV e no log (a imagem traz o tzdata).
+      TZ: America/Sao_Paulo
+
+    networks:
+      - scheduler-net
+
+    # Volta sozinho se cair; "down" (ou "stop") o desliga de vez.
+    restart: unless-stopped
+
+networks:
+  scheduler-net:
+    external: true
+    name: airflow-scheduler_airflow-net

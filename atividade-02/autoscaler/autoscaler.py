@@ -87,7 +87,10 @@ class Autoscaler:
             except Exception as exc:  # um worker que não responde não impede a partida
                 _avisar(f"retomar_consumo falhou em {w.container}: {exc}")
         if not workers:
+            _avisar(f"iniciar: nenhum worker em execucao; subindo {self._minimo}")
             self._docker.escalar(self._minimo)
+        else:
+            _avisar(f"iniciar: {len(workers)} worker(s) em execucao, consumo da fila retomado")
 
     # ------------------------------------------------------------------- ciclo
     def ciclo(self) -> None:
@@ -260,6 +263,27 @@ class MetadadosPg:
             conn.close()
 
 
+def itens_compose_ps(saida: str) -> list[dict]:
+    """Saída de `docker compose ps --format json`: array JSON ou um objeto por linha,
+    conforme a versão do Compose v2."""
+    saida = saida.strip()
+    if not saida:
+        return []
+    if saida.startswith("["):
+        return json.loads(saida)
+    return [json.loads(l) for l in saida.splitlines() if l.strip()]
+
+
+# Estados de container que não executam nada e só ocupam lugar na contagem do --scale.
+PARADOS = {"created", "exited", "dead"}
+
+
+def parados(itens: list[dict], servico: str) -> list[str]:
+    """Nomes dos containers do serviço que estão parados (criados, saídos ou mortos)."""
+    return sorted(i["Name"] for i in itens
+                  if i.get("Service") == servico and i.get("State") in PARADOS)
+
+
 class DockerCli:
     """Workers dinâmicos do projeto compose `airflow-workers`."""
 
@@ -268,40 +292,58 @@ class DockerCli:
     def __init__(self, atividade_dir: str):
         arquivo = f"{atividade_dir}/maquina-2-workers/docker-compose-workers-dinamicos.yaml"
         self._compose = ["docker", "compose", "-p", "airflow-workers", "-f", arquivo]
+        # Cache por ID do container: o Compose reaproveita nomes (...-worker-1) em
+        # containers novos, e o hostname (= ID curto) muda a cada criação.
         self._hostnames: dict[str, str] = {}
 
-    def workers(self) -> list[Worker]:
-        saida = _rodar(self._compose + ["ps", "--format", "json"]).strip()
-        # Compose v2 imprime um array JSON ou um objeto por linha, conforme a versão.
-        if not saida:
-            itens = []
-        elif saida.startswith("["):
-            itens = json.loads(saida)
-        else:
-            itens = [json.loads(l) for l in saida.splitlines() if l.strip()]
-        nomes = sorted(i["Name"] for i in itens
-                       if i.get("Service") == self.SERVICO and i.get("State") == "running")
-        return [Worker(n, f"celery@{self._hostname(n)}") for n in nomes]
+    def _ps(self, *extra: str) -> list[dict]:
+        return itens_compose_ps(_rodar(self._compose + ["ps", *extra, "--format", "json"]))
 
-    def _hostname(self, container: str) -> str:
-        if container not in self._hostnames:
-            self._hostnames[container] = _rodar(
-                ["docker", "inspect", "-f", "{{.Config.Hostname}}", container]).strip()
-        return self._hostnames[container]
+    def workers(self) -> list[Worker]:
+        itens = sorted((i for i in self._ps()
+                        if i.get("Service") == self.SERVICO and i.get("State") == "running"),
+                       key=lambda i: i["Name"])
+        return [Worker(i["Name"], f"celery@{self._hostname(i.get('ID') or i['Name'])}")
+                for i in itens]
+
+    def _hostname(self, ref: str) -> str:
+        if ref not in self._hostnames:
+            self._hostnames[ref] = _rodar(
+                ["docker", "inspect", "-f", "{{.Config.Hostname}}", ref]).strip()
+        return self._hostnames[ref]
 
     def escalar(self, total: int) -> None:
-        _rodar(self._compose + ["up", "-d", "--no-recreate", "--scale",
+        # Container parado (crash, "docker stop" por fora) conta no --scale: com um
+        # parado e total=2, o Compose o religaria em vez de criar um novo, ou até
+        # pararia um que está rodando para acertar a conta. Sem os parados, a conta
+        # fica só com os que rodam e o "up" apenas acrescenta (o autoscaler só usa
+        # escalar para subir; descer é sempre esvaziar + remover).
+        for nome in parados(self._ps("-a"), self.SERVICO):
+            try:
+                _rodar(["docker", "rm", nome])
+            except subprocess.CalledProcessError as exc:
+                _avisar(f"docker rm {nome} falhou: {(exc.stderr or '').strip() or exc}")
+        # --no-deps: o "up" mexe só neste serviço.
+        _rodar(self._compose + ["up", "-d", "--no-deps", "--no-recreate", "--scale",
                                 f"{self.SERVICO}={total}", self.SERVICO], timeout=180)
 
     def remover(self, worker: Worker) -> None:
         # stop -t 120: folga do desligamento a quente; o timeout do subprocess cobre essa espera.
         _rodar(["docker", "stop", "-t", "120", worker.container], timeout=180)
         _rodar(["docker", "rm", worker.container])
-        self._hostnames.pop(worker.container, None)
 
 
 class CeleryCli:
-    """Fala com cada worker pelo próprio container (docker exec ... celery)."""
+    """Fala com cada worker pelo próprio container (docker exec ... celery).
+
+    Comportamento conferido ao vivo no Celery do Airflow 2.10.3:
+      - `inspect active|reserved --json -d <nodo>` imprime no stdout só
+        {"celery@<host>": [...tasks...]}; os avisos do Airflow vão para o stderr;
+      - nó que não responde: "Error: No nodes replied within time constraint" e
+        código de saída 69, no inspect e no control cancel_consumer/add_consumer.
+        Com check=True, _rodar levanta exceção nesse caso.
+      - add_consumer num worker que já consome a fila responde OK (idempotente).
+    """
 
     def _cmd(self, worker: Worker, *args: str) -> list[str]:
         return ["docker", "exec", worker.container, "celery", "--app", APP_CELERY,
@@ -318,19 +360,23 @@ class CeleryCli:
         return len(itens) if isinstance(itens, list) else None
 
     def ocupacao(self, worker: Worker) -> Optional[int]:
-        ativos = self._contar(worker, "active")
-        if ativos is None:
-            return None
+        # reserved ANTES de active: uma task só anda reserved -> active. Na ordem
+        # inversa, a que mudasse entre as duas consultas escaparia das duas e o
+        # worker pareceria ocioso.
         reservados = self._contar(worker, "reserved")
         if reservados is None:
             return None
+        ativos = self._contar(worker, "active")
+        if ativos is None:
+            return None
         return ativos + reservados
 
+    # --timeout 5: o padrão do control é 1 s, curto para um worker ocupado responder.
     def cancelar_consumo(self, worker: Worker) -> None:
-        _rodar(self._cmd(worker, "control", "cancel_consumer", "default"))
+        _rodar(self._cmd(worker, "control", "--timeout", "5", "cancel_consumer", "default"))
 
     def retomar_consumo(self, worker: Worker) -> None:
-        _rodar(self._cmd(worker, "control", "add_consumer", "default"))
+        _rodar(self._cmd(worker, "control", "--timeout", "5", "add_consumer", "default"))
 
 
 # =============================================================================

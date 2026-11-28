@@ -1,0 +1,85 @@
+# =============================================================================
+# ATIVIDADE 02 — MÁQUINA 2 (workers DINÂMICOS: um serviço, N cópias)
+# =============================================================================
+#
+# Mesmo worker do docker-compose-workers-fixos.yaml, mas com UM serviço só,
+# "airflow-worker", replicado com --scale. É este arquivo que o autoscaler
+# (../autoscaler) usa para subir e remover workers conforme a demanda.
+#
+# Diferenças em relação aos fixos:
+#   - sem container_name: o Docker numera sozinho
+#     (airflow-workers-airflow-worker-1, airflow-workers-airflow-worker-2, ...)
+#   - sem hostname fixo: nos logs e no Flower cada worker aparece com o ID do
+#     container (ex.: celery@3f2a9c1b7d4e); a rede Docker resolve esse ID, então
+#     o webserver continua lendo o log de task em andamento (porta 8793).
+#
+# Pré-requisito: a Máquina 1 no ar.
+#
+# ATENÇÃO: este arquivo e o docker-compose-workers-fixos.yaml usam o mesmo
+#   projeto (airflow-workers). Dê "down" em um antes de subir o outro.
+#
+# Como usar à mão (dentro da pasta maquina-2-workers/):
+#   docker compose -f docker-compose-workers-dinamicos.yaml up -d --scale airflow-worker=2
+#   docker compose -f docker-compose-workers-dinamicos.yaml up -d --no-recreate --scale airflow-worker=3
+#   docker compose -f docker-compose-workers-dinamicos.yaml ps
+#   docker compose -f docker-compose-workers-dinamicos.yaml down
+#
+# Reduzir com "--scale" menor para um container qualquer (o Docker escolhe), e
+# a task dele só sobrevive graças ao desligamento a quente. O autoscaler faz
+# melhor: tira o worker da fila, espera ele ficar ocioso e só então o remove.
+# =============================================================================
+
+name: airflow-workers
+
+services:
+
+  airflow-worker:
+    # MESMA imagem e versão da Máquina 1.
+    image: apache/airflow:2.10.3
+
+    # Mesmo usuário da Máquina 1 (o airflow-init entrega logs/ a ele).
+    user: "${AIRFLOW_UID:-50000}:0"
+
+    # O MESMO arquivo de variáveis da Máquina 1 (executor, banco, broker, chaves).
+    env_file:
+      - ../comum/airflow.env
+
+    environment:
+      # Desligamento a quente: o SIGTERM do "docker stop" vai só para o processo
+      # principal do Celery ("Warm shutdown"), não para as tasks em execução.
+      # Explicação completa no docker-compose-workers-fixos.yaml.
+      DUMB_INIT_SETSID: "0"
+
+    # Sem "-q": a fila padrão já é "default".
+    command: celery worker
+
+    # Espera do desligamento a quente antes do SIGKILL (o autoscaler usa o
+    # mesmo valor em "docker stop -t 120").
+    stop_grace_period: 120s
+
+    # As MESMAS pastas da Máquina 1.
+    volumes:
+      - ../maquina-1-scheduler/dags:/opt/airflow/dags
+      - ../maquina-1-scheduler/logs:/opt/airflow/logs
+      - ../maquina-1-scheduler/plugins:/opt/airflow/plugins
+
+    # Ping do Celery para o próprio worker ($$ = $ literal no compose).
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - 'celery --app airflow.providers.celery.executors.celery_executor.app inspect ping -d "celery@$${HOSTNAME}"'
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+    networks:
+      - scheduler-net
+
+# =============================================================================
+# REDE (criada pela Máquina 1)
+# =============================================================================
+networks:
+  scheduler-net:
+    external: true
+    name: airflow-scheduler_airflow-net
