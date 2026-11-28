@@ -382,9 +382,26 @@ class CeleryCli:
 # =============================================================================
 # Principal
 # =============================================================================
+def _liberar(caminho: Path, modo: int) -> None:
+    """chmod explícito (o umask corta o modo do mkdir/open). Falha só avisa."""
+    try:
+        os.chmod(caminho, modo)
+    except OSError as exc:
+        _avisar(f"chmod {oct(modo)} em {caminho} falhou: {exc}")
+
+
 def registro_padrao(caminho_csv: Path) -> Callable[[dict], None]:
-    """Linha legível no stdout e linha no CSV (cabeçalho só na criação)."""
+    """Linha legível no stdout e linha no CSV (cabeçalho só na criação).
+
+    No container o autoscaler roda como root (por causa do socket do Docker), e
+    saida/ e o CSV nasceriam root no host: o usuário não conseguiria apagar nem
+    sobrescrever sem sudo. Por isso a pasta fica 0o777 e o CSV 0o666, também
+    quando já existem de uma execução anterior.
+    """
     caminho_csv.parent.mkdir(parents=True, exist_ok=True)
+    _liberar(caminho_csv.parent, 0o777)
+    if caminho_csv.exists():
+        _liberar(caminho_csv, 0o666)
 
     def escrever(linha: dict) -> None:
         print(f"{linha['timestamp']} queued={linha['queued']} running={linha['running']} "
@@ -397,6 +414,8 @@ def registro_padrao(caminho_csv: Path) -> Callable[[dict], None]:
             if novo:
                 w.writeheader()
             w.writerow({k: ("" if linha[k] is None else linha[k]) for k in COLUNAS})
+        if novo:  # criado agora (ou recriado depois de apagado com o autoscaler no ar)
+            _liberar(caminho_csv, 0o666)
 
     return escrever
 
