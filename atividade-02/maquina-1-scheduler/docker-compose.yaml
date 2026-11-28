@@ -23,7 +23,7 @@
 #   worker ──(grava estado/resultado)──▶ postgres ◀──(lê e mostra)── webserver
 #
 # Como usar (dentro da pasta maquina-1-scheduler/):
-#   mkdir -p logs && docker compose up -d   # logs/ criada por você evita erro de permissão (UID 50000)
+#   docker compose up -d                    # o airflow-init cria logs/ e ajusta a permissão (UID 50000)
 #   docker compose ps                       # confere o status
 #   docker compose run --rm testes          # roda os testes
 #   docker compose down                     # derruba (nunca use -v sem querer apagar os bancos)
@@ -177,10 +177,15 @@ services:
   airflow-init:
     <<: *airflow-common
     container_name: airflow-dist-init
+    # Roda como root só aqui: cria logs/ e entrega ao UID do Airflow. Sem isso, a
+    # pasta criada pelo host (outro UID) não é gravável e o init falha com PermissionError.
+    user: "0:0"
     entrypoint: /bin/bash
     command:
       - -c
       - |
+        mkdir -p /opt/airflow/logs
+        chown -R "${AIRFLOW_UID:-50000}:0" /opt/airflow/logs
         airflow db migrate
         airflow users create \
           --username ${_AIRFLOW_WWW_USER_USERNAME:-airflow} \
