@@ -54,7 +54,7 @@ atividade-02/
 Sempre a partir de `atividade-02/`. A máquina 1 sobe primeiro e cai por último: ela é dona da rede.
 
 ```bash
-git clone -b atividade-02 https://github.com/crystyanalencar/orquestracao-workflows.git
+git clone https://github.com/crystyanalencar/orquestracao-workflows.git
 cd orquestracao-workflows/atividade-02
 
 # 1. Máquina 1 (esperar tudo "healthy", ~1 min)

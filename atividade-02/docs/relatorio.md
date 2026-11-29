@@ -6,7 +6,7 @@
 
 **Data:** 29/11/2026
 
-**Código:** <https://github.com/crystyanalencar/orquestracao-workflows/tree/atividade-02/atividade-02>
+**Código:** <https://github.com/crystyanalencar/orquestracao-workflows/tree/main/atividade-02>
 
 ## Visão geral
 
