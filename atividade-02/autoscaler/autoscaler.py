@@ -182,22 +182,28 @@ class Autoscaler:
                 workers.remove(w)
                 registrar("remover", w.container)
             elif agora - inicio >= self._limite:
-                del self._esvaziando[nodo]
+                # Só sai de _esvaziando quando voltou à fila ou foi removido: se nada
+                # der certo, o worker (que não consome a fila) não pode ser contado
+                # como ativo.
                 try:
                     self._celery.retomar_consumo(w)
+                    del self._esvaziando[nodo]
                     registrar("esvaziamento_abortado", w.container)
                 except Exception as exc:
                     # Celery inacessível e consumo cancelado: capacidade inútil. Remove o
-                    # container; docker stop -t 120 faz desligamento a quente, então task
-                    # que ainda esteja rodando termina.
+                    # container; docker stop -t 120 faz desligamento a quente, e o atraso
+                    # da DAG (até 90 s) cabe nesse prazo.
                     _avisar(f"retomar_consumo falhou em {w.container}: {exc}; removendo")
                     registrar("esvaziamento_abortado",
                               f"{w.container}: retomar_consumo falhou: {type(exc).__name__}: {exc}")
                     try:
                         self._docker.remover(w)
+                        del self._esvaziando[nodo]
                         workers.remove(w)
                         registrar("remover", w.container)
                     except Exception as exc2:
+                        # Continua esvaziando, com novo prazo; nova tentativa depois.
+                        self._esvaziando[nodo] = (w, agora)
                         _avisar(f"remover falhou em {w.container}: {exc2}")
                         registrar("erro", f"{w.container}: remover falhou: {type(exc2).__name__}: {exc2}")
 
@@ -424,9 +430,12 @@ def main() -> None:
     atividade_dir = os.environ["ATIVIDADE_DIR"]
     dsn = os.environ["METADADOS_DSN"]
     intervalo = float(os.environ.get("INTERVALO", "5"))
+    # Mesma concorrência dos workers: vem do comum/airflow.env (env_file do compose).
+    concorrencia = int(os.environ.get("AIRFLOW__CELERY__WORKER_CONCURRENCY", "2"))
 
     a = Autoscaler(MetadadosPg(dsn), DockerCli(atividade_dir), CeleryCli(),
-                   registro_padrao(Path(atividade_dir) / "autoscaler" / "saida" / "autoscaler.csv"))
+                   registro_padrao(Path(atividade_dir) / "autoscaler" / "saida" / "autoscaler.csv"),
+                   concorrencia=concorrencia)
     while True:  # a partida só segue com o Docker respondendo
         try:
             a.iniciar()

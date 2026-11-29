@@ -20,6 +20,7 @@ class FakeDocker:
         self.escalados = []
         self.removidos = []
         self.falha_escalar = None
+        self.falha_remover = None
         for _ in range(n):
             self._novo()
 
@@ -39,6 +40,8 @@ class FakeDocker:
             self._novo()
 
     def remover(self, worker):
+        if self.falha_remover:
+            raise self.falha_remover
         self.removidos.append(worker)
         self.lista.remove(worker)
 
@@ -222,6 +225,27 @@ def test_aborto_com_retomar_falhando_remove_e_segue():
     ciclo_em(a, relogio, 665)
     assert docker.escalados == [5]
     assert linhas[-1]["acao"] == "subir"
+
+
+def test_aborto_com_retomar_e_remover_falhando_nao_conta_como_ativo():
+    a, meta, docker, celery, linhas, relogio = montar(5, ocupacao=1)
+    a.iniciar()
+    ciclo_em(a, relogio, 0)
+    ciclo_em(a, relogio, 60)  # 4 ativos + 1 esvaziando
+    alvo = celery.cancelados[0]
+    celery.falha_retomar = RuntimeError("celery fora")
+    docker.falha_remover = RuntimeError("docker fora")
+
+    ciclo_em(a, relogio, 660)  # limite: nem volta à fila nem sai
+    assert docker.removidos == []
+    assert linhas[-1]["ativos"] == 4 and linhas[-1]["esvaziando"] == 1
+
+    meta.valor = (10, 0)  # desejado 5: o quebrado não conta como vaga
+    celery.falha_retomar = None
+    ciclo_em(a, relogio, 665)  # devolve à fila o que esvaziava
+    assert celery.retomados[-1] == alvo
+    assert linhas[-1]["acao"] == "cancelar_esvaziamento"
+    assert linhas[-1]["ativos"] == 5 and linhas[-1]["esvaziando"] == 0
 
 
 def test_cancelar_esvaziamento_com_retomar_falhando_sobe_container():

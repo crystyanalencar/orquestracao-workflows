@@ -19,10 +19,11 @@ def ler(caminho):
     for r in linhas:
         ts = (datetime.fromisoformat(r["timestamp"]) - t0).total_seconds()
         campos = [r[c] for c in ("queued", "running", "ativos", "esvaziando")]
+        if r.get("acao") == "erro":
+            # todo erro marca o instante; o do laco vem sem numericos, o de uma acao
+            # (remover, retomar_consumo) vem com eles e tambem entra nas curvas
+            t_erros.append(ts)
         if any(c in ("", None) for c in campos):
-            # linha de erro do laco: numericos vazios, so marca o instante
-            if r.get("acao") == "erro":
-                t_erros.append(ts)
             continue
         t.append(ts)
         demanda.append(int(campos[0]) + int(campos[1]))

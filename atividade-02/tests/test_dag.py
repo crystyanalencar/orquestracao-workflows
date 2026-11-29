@@ -43,7 +43,7 @@ def test_param_atraso(dag):
     p = dag.params.get_param("atraso_segundos")
     assert p.value == 0
     assert p.schema["minimum"] == 0
-    assert p.schema["maximum"] == 300
+    assert p.schema["maximum"] == 90
 
 
 def test_retries(dag):

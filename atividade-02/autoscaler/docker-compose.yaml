@@ -39,8 +39,16 @@ services:
       # A pasta da atividade no mesmo caminho do host (veja o cabeçalho).
       - ${ATIVIDADE_DIR:?rode com ATIVIDADE_DIR=$PWD a partir de atividade-02}:${ATIVIDADE_DIR}
 
+    # O mesmo arquivo dos workers: daqui sai AIRFLOW__CELERY__WORKER_CONCURRENCY,
+    # para a conta do autoscaler usar a concorrência real de cada worker.
+    env_file:
+      - ../comum/airflow.env
+
     environment:
       ATIVIDADE_DIR: ${ATIVIDADE_DIR}
+      # Repassado ao "docker compose" dos workers: os criados pelo autoscaler rodam
+      # com o mesmo usuário dos demais (o dono de logs/).
+      AIRFLOW_UID: ${AIRFLOW_UID:-50000}
       # Banco de metadados da Máquina 1 (leitura de task_instance).
       METADADOS_DSN: postgresql://airflow:airflow@airflow-postgres:5432/airflow
       # Segundos entre ciclos.

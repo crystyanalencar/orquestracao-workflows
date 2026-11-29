@@ -55,7 +55,7 @@ def _capturar(entidade, recurso, atraso, converter_e_gravar):
         "retry_delay": timedelta(seconds=10),
         "retry_exponential_backoff": True,
     },
-    params={"atraso_segundos": Param(0, type="integer", minimum=0, maximum=300)},
+    params={"atraso_segundos": Param(0, type="integer", minimum=0, maximum=90)},
     tags=["atividade-02", "marketplace"],
 )
 def marketplace_captura():

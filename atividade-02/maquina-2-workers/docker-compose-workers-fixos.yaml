@@ -60,7 +60,7 @@ x-worker-common: &worker-common
   command: celery worker
 
   # Tempo que o "docker stop" espera o desligamento a quente antes do SIGKILL.
-  # Cobre a task mais longa do teste (atraso de até 60 s + captura).
+  # Cobre a task mais longa (atraso de até 90 s, limite do Param, + captura).
   stop_grace_period: 120s
 
   # As MESMAS pastas da Máquina 1: o código da DAG para executar e a pasta de
