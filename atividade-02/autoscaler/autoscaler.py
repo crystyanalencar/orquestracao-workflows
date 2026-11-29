@@ -156,7 +156,8 @@ class Autoscaler:
                 _avisar(f"retomar_consumo falhou em {w.container}: {exc}; subindo container novo")
                 registrar("erro", f"{w.container}: retomar_consumo falhou: {type(exc).__name__}: {exc}")
                 acao = "subir"
-                self._docker.escalar(d + len(self._esvaziando))
+                # Teto da diretoria vale para containers de pé, contando o que esvazia.
+                self._docker.escalar(min(self._maximo, d + len(self._esvaziando)))
                 workers = self._docker.workers()
 
         registrar(acao, alvo)
@@ -185,27 +186,34 @@ class Autoscaler:
                 # Só sai de _esvaziando quando voltou à fila ou foi removido: se nada
                 # der certo, o worker (que não consome a fila) não pode ser contado
                 # como ativo.
+                # Cada try cobre só a chamada de I/O: uma falha ao registrar não pode
+                # ser confundida com falha da ação.
                 try:
                     self._celery.retomar_consumo(w)
+                except Exception as exc:
+                    erro_retomar = exc
+                else:
                     del self._esvaziando[nodo]
                     registrar("esvaziamento_abortado", w.container)
-                except Exception as exc:
-                    # Celery inacessível e consumo cancelado: capacidade inútil. Remove o
-                    # container; docker stop -t 120 faz desligamento a quente, e o atraso
-                    # da DAG (até 90 s) cabe nesse prazo.
-                    _avisar(f"retomar_consumo falhou em {w.container}: {exc}; removendo")
-                    registrar("esvaziamento_abortado",
-                              f"{w.container}: retomar_consumo falhou: {type(exc).__name__}: {exc}")
-                    try:
-                        self._docker.remover(w)
-                        del self._esvaziando[nodo]
-                        workers.remove(w)
-                        registrar("remover", w.container)
-                    except Exception as exc2:
-                        # Continua esvaziando, com novo prazo; nova tentativa depois.
-                        self._esvaziando[nodo] = (w, agora)
-                        _avisar(f"remover falhou em {w.container}: {exc2}")
-                        registrar("erro", f"{w.container}: remover falhou: {type(exc2).__name__}: {exc2}")
+                    continue
+                # Celery inacessível e consumo cancelado: capacidade inútil. Remove o
+                # container; docker stop -t 120 faz desligamento a quente, e o atraso
+                # da DAG (até 60 s) mais a captura cabem nesse prazo.
+                _avisar(f"retomar_consumo falhou em {w.container}: {erro_retomar}; removendo")
+                registrar("esvaziamento_abortado",
+                          f"{w.container}: retomar_consumo falhou: "
+                          f"{type(erro_retomar).__name__}: {erro_retomar}")
+                try:
+                    self._docker.remover(w)
+                except Exception as exc2:
+                    # Continua esvaziando, com novo prazo; nova tentativa depois.
+                    self._esvaziando[nodo] = (w, agora)
+                    _avisar(f"remover falhou em {w.container}: {exc2}")
+                    registrar("erro", f"{w.container}: remover falhou: {type(exc2).__name__}: {exc2}")
+                    continue
+                del self._esvaziando[nodo]
+                workers.remove(w)
+                registrar("remover", w.container)
 
     def _menos_ocupado(self, ativos: list[Worker]) -> Optional[Worker]:
         """Ativo com menor ocupação conhecida; quem não respondeu (None) não é candidato."""
@@ -414,6 +422,9 @@ def registro_padrao(caminho_csv: Path) -> Callable[[dict], None]:
               f"desejado={linha['desejado']} ativos={linha['ativos']} "
               f"esvaziando={linha['esvaziando']} acao={linha['acao']} worker={linha['worker']}",
               flush=True)
+        if not caminho_csv.parent.exists():  # saida/ apagada com o autoscaler no ar
+            caminho_csv.parent.mkdir(parents=True, exist_ok=True)
+            _liberar(caminho_csv.parent, 0o777)
         novo = not caminho_csv.exists() or caminho_csv.stat().st_size == 0
         with caminho_csv.open("a", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=COLUNAS)

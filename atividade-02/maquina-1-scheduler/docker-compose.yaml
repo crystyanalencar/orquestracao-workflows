@@ -3,7 +3,7 @@
 # =============================================================================
 #
 # Este arquivo sobe tudo o que é CENTRAL no Airflow distribuído. As tasks NÃO
-# rodam aqui: quem executa são os workers (pasta ../airflow-workers).
+# rodam aqui: quem executa são os workers (pasta ../maquina-2-workers).
 #
 #   Serviço            Papel na arquitetura                         Acesso
 #   -----------------  -------------------------------------------  ---------------------
@@ -33,7 +33,7 @@
 
 # Nome do projeto no Docker. Ele também dá nome à rede criada aqui:
 # "airflow-scheduler_airflow-net". Os workers entram nessa rede (veja o
-# docker-compose-workers.yaml), por isso este nome não deve ser alterado.
+# docker-compose-workers-fixos.yaml e -dinamicos.yaml), por isso este nome não deve ser alterado.
 name: airflow-scheduler
 
 # -----------------------------------------------------------------------------

@@ -248,7 +248,27 @@ def test_aborto_com_retomar_e_remover_falhando_nao_conta_como_ativo():
     assert linhas[-1]["ativos"] == 5 and linhas[-1]["esvaziando"] == 0
 
 
-def test_cancelar_esvaziamento_com_retomar_falhando_sobe_container():
+def test_aborto_com_falha_ao_registrar_nao_remove_worker_que_voltou_a_fila():
+    a, meta, docker, celery, linhas, relogio = montar(5, ocupacao=1)
+
+    def registro(linha):
+        if linha["acao"] == "esvaziamento_abortado":
+            raise OSError("disco cheio")
+        linhas.append(linha)
+
+    a._registro = registro
+    a.iniciar()
+    ciclo_em(a, relogio, 0)
+    ciclo_em(a, relogio, 60)
+    alvo = celery.cancelados[0]
+
+    ciclo_em(a, relogio, 660)  # limite: add_consumer dá certo, registrar falha
+    assert celery.retomados[-1] == alvo
+    assert docker.removidos == []  # o worker que voltou à fila continua de pé
+    assert linhas[-1]["acao"] == "erro" and "disco cheio" in linhas[-1]["worker"]
+
+
+def test_cancelar_esvaziamento_com_retomar_falhando_respeita_teto_de_5():
     a, meta, docker, celery, linhas, relogio = montar(5, ocupacao=1)
     a.iniciar()
     ciclo_em(a, relogio, 0)
@@ -257,13 +277,11 @@ def test_cancelar_esvaziamento_com_retomar_falhando_sobe_container():
 
     meta.valor = (10, 0)  # desejado 5
     ciclo_em(a, relogio, 65)
-    assert docker.escalados == [6]  # 5 ativos + o que segue esvaziando
+    # Teto de 5 containers de pé, contando o que segue esvaziando: não passa de 5.
+    assert docker.escalados == [5]
+    assert len(docker.lista) == 5
     assert linhas[-1]["acao"] == "subir"
-    assert linhas[-1]["ativos"] == 5 and linhas[-1]["esvaziando"] == 1
-
-    ciclo_em(a, relogio, 70)  # capacidade atendida: não insiste no worker quebrado
-    assert docker.escalados == [6]
-    assert linhas[-1]["acao"] == "manter"
+    assert linhas[-1]["ativos"] == 4 and linhas[-1]["esvaziando"] == 1
 
 
 def test_evento_registrado_mesmo_se_o_resto_do_ciclo_falha():

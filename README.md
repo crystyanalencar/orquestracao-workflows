@@ -1,7 +1,7 @@
 # Orquestração de Workflows
 
 Atividades da disciplina de Orquestração de Workflows (Apache Airflow). Cada atividade fica numa
-pasta própria, com o seu `docker-compose.yml`, e sobe sozinha.
+pasta própria e sobe sozinha, sem depender das outras; o `README.md` de cada uma diz como.
 
 | Atividade | O que é |
 |---|---|

@@ -49,3 +49,16 @@ def test_csv_apagado_em_execucao_volta_666(tmp_path):
     escrever(_linha())
     assert _modo(csv_path) == 0o666
     assert csv_path.read_text(encoding="utf-8").startswith("timestamp,")
+
+
+def test_recria_pasta_apagada_com_o_autoscaler_no_ar(tmp_path):
+    csv_path = tmp_path / "saida" / "autoscaler.csv"
+    escrever = registro_padrao(csv_path)
+    escrever(_linha())
+    csv_path.unlink()
+    csv_path.parent.rmdir()  # rm -rf saida/ entre dois picos
+    escrever(_linha("subir"))
+    assert _modo(csv_path.parent) == 0o777
+    with csv_path.open(encoding="utf-8") as f:
+        linhas = list(csv.DictReader(f))
+    assert [l["acao"] for l in linhas] == ["subir"]

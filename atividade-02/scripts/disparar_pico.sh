@@ -12,7 +12,7 @@ CRED="${AIRFLOW_USUARIO:-airflow}:${AIRFLOW_SENHA:-airflow}"
 DAG="marketplace_captura"
 
 [[ "$N" =~ ^[0-9]+$ ]] && (( N >= 1 )) || { echo "N invalido: $N (inteiro >= 1)" >&2; exit 1; }
-[[ "$ATRASO" =~ ^[0-9]+$ ]] && (( ATRASO <= 90 )) || { echo "ATRASO invalido: $ATRASO (0 a 90: cabe nos 120 s de desligamento a quente)" >&2; exit 1; }
+[[ "$ATRASO" =~ ^[0-9]+$ ]] && (( ATRASO <= 60 )) || { echo "ATRASO invalido: $ATRASO (0 a 60: com a busca na API, cabe nos 120 s de desligamento a quente)" >&2; exit 1; }
 
 pausada=$(curl -fsS -u "$CRED" "$URL/api/v1/dags/$DAG" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("is_paused"))' 2>/dev/null || echo "?")
 if [[ "$pausada" == "True" ]]; then

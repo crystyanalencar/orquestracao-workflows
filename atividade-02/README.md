@@ -54,7 +54,7 @@ atividade-02/
 Sempre a partir de `atividade-02/`. A máquina 1 sobe primeiro e cai por último: ela é dona da rede.
 
 ```bash
-git clone https://github.com/crystyanalencar/orquestracao-workflows.git
+git clone -b atividade-02 https://github.com/crystyanalencar/orquestracao-workflows.git
 cd orquestracao-workflows/atividade-02
 
 # 1. Máquina 1 (esperar tudo "healthy", ~1 min)
@@ -88,7 +88,13 @@ docker exec -i airflow-postgres psql -U airflow < scripts/consulta_pico.sql   # 
 scripts/grafico_pico.sh              # autoscaler/saida/autoscaling.png
 ```
 
+A consulta soma **todos** os picos (`run_id` `pico-*`) que estão no banco de metadados. Para ler
+só um pico, rode-a num banco novo (máquina 1 recriada com `down -v`) ou filtre pelo número do fim
+do `run_id`, que é o mesmo nas 5 execuções de um disparo.
+
 ## Testes
+
+Com a máquina 1 no ar (os testes da DAG usam o banco de metadados):
 
 ```bash
 docker compose -f maquina-1-scheduler/docker-compose.yaml run --rm testes

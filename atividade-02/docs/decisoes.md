@@ -49,9 +49,11 @@ negócio não divide banco com o estado interno do Airflow. As tabelas nascem do
   os três retornos. As dependências saem da chamada das funções, como o enunciado pede.
 - **XCom pequeno:** cada captura devolve só metadados (`entidade`, `registros`, `worker`, `inicio`,
   `fim`). Os dados vão direto para o banco, nunca pelo XCom.
-- **`atraso_segundos`** (`Param`, inteiro de 0 a 90, padrão 0): espera entre buscar e gravar,
-  para simular processamento. A execução agendada usa 0; o pico usa 20. O teto de 90 s cabe nos
-  120 s de desligamento a quente (abaixo): nenhuma task simulada passa do prazo antes do SIGKILL.
+- **`atraso_segundos`** (`Param`, inteiro de 0 a 60, padrão 0): espera entre buscar e gravar,
+  para simular processamento. A execução agendada usa 0; o pico usa 20. O teto de 60 s vem da
+  conta do pior caso de uma task: 60 s de atraso, até 30 s esperando a API (timeout do `requests`)
+  e uns 10 s para o Airflow iniciar a task, cerca de 100 s, dentro dos 120 s de desligamento a
+  quente (abaixo). Assim nenhuma task simulada passa do prazo antes do SIGKILL.
 - **`retries=2` com backoff exponencial**, para falha passageira da API. É o certo em produção, mas
   a prova de "sem perda" não se apoia nisso: ela exige `try_number = 1` em todas as tasks do pico.
   Retry escondendo task morta contaria como perda.
@@ -190,6 +192,12 @@ pico terminaram em `success` com `try_number = 1`.
 O roteiro completo (E1 a E7) foi executado duas vezes, com o mesmo resultado. A primeira rodada
 validou o roteiro; a segunda, a partir de um ambiente zerado (`down -v`), gerou as evidências do
 relatório, com prints de terminal tirados durante a execução.
+
+Depois da rodada de evidências, uma revisão final de código ajustou caminhos de falha que o pico
+não exercita (falha ao gravar o CSV, falha ao registrar no meio de um aborto de esvaziamento, teto
+de 5 containers quando um worker em esvaziamento não volta à fila) e baixou o teto do
+`atraso_segundos` de 90 para 60 s. Cada ajuste tem teste; nenhum muda o comportamento no
+caminho feliz que as evidências mostram.
 
 ## Teste de clone limpo
 
