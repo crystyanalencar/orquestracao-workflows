@@ -191,6 +191,15 @@ O roteiro completo (E1 a E7) foi executado duas vezes, com o mesmo resultado. A 
 validou o roteiro; a segunda, a partir de um ambiente zerado (`down -v`), gerou as evidências do
 relatório, com prints de terminal tirados durante a execução.
 
+## Teste de clone limpo
+
+Antes da entrega, o branch foi clonado do GitHub numa pasta nova e o `README` seguido à risca até
+o E3: máquina 1, workers fixos, uma execução da DAG (as 4 tasks em `success` na primeira tentativa,
+cada captura num worker) e os testes (51 passaram). Confirma que o repo não depende de nada que
+exista só na máquina de desenvolvimento. Os volumes Docker do teste eram os mesmos da pasta
+original (mesmo nome de projeto); a subida a partir de bancos vazios já tinha sido provada na
+rodada de evidências, que começou com `down -v`.
+
 ## Limitações conhecidas
 
 Achadas na revisão de código. Nenhuma perde task. Ficaram de fora porque a correção traria mais
