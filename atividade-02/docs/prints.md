@@ -1,41 +1,36 @@
-# Prints de tela das evidências
+# Prints das evidências
 
-Lista dos prints que entram no relatório. As saídas de terminal são capturadas em arquivo
-(`docs/evidencias/E<n>/*.txt`); só as telas abaixo precisam de captura manual.
-
-Como capturar: `Win + Shift + S`, recortar a janela do navegador inteira (com a barra de
-endereço visível) e salvar em `Downloads` com o nome indicado. Depois os arquivos são
-movidos para `docs/evidencias/E<n>/`.
+Todas as evidências do relatório são prints tirados durante a execução: terminal (comando e
+saída) e telas (Airflow e Flower). Ficam em `docs/evidencias/E<n>/`. No E7 há também os dados
+brutos do autoscaler (`autoscaler.csv`, `log-autoscaler.txt`), a consulta completa das tasks do
+pico (`consulta-pico.txt`) e o gráfico gerado a partir do CSV (`pico.png`).
 
 Telas:
 
 - Airflow: <http://localhost:8080> (usuário `airflow`, senha `airflow`)
 - Flower: <http://localhost:5555>, aba **Workers**
 
-| # | Etapa | Momento | Tela | O que precisa aparecer | Arquivo |
-|---|---|---|---|---|---|
-| P1 | E2 | depois de subir os workers fixos | Flower, Workers | 3 workers `celery@worker-1`, `-2`, `-3` com status **Online** | `E2-flower-3-workers.png` |
-| P2 | E3 | depois da execução agendada terminar | Airflow, DAG `marketplace_captura`, aba **Graph** da execução | as 4 tasks verdes (`success`), as 3 capturas lado a lado ligadas ao `resumo` | `E3-graph-execucao.png` |
-| P3 | E5 | depois de subir 5 workers dinâmicos | Flower, Workers | 5 workers **Online** | `E5-flower-5-workers.png` |
-| P4 | E6 | depois de reduzir para 2 | Flower, Workers | 2 **Online** e 3 **Offline** | `E6-flower-2-workers.png` |
-| P0 | E7 | antes do disparo, autoscaler no ar | Flower, Workers | 1 worker **Online** (o que o autoscaler subiu), os anteriores **Offline** | `E7-flower-antes.png` |
-| P5 | E7 | no pico (aviso na hora) | Flower, Workers | 5 workers **Online**, com tasks ativas | `E7-flower-pico.png` |
-| P6 | E7 | depois do pico (aviso na hora) | Flower, Workers | 1 worker **Online**, os removidos **Offline** | `E7-flower-pos-pico.png` |
-| P7 | E7 | depois do pico | Airflow, **Browse > DAG Runs**, filtro `marketplace_captura` | as 5 execuções `pico-*` em **success** | `E7-execucoes-pico.png` |
-| P8 | E7 | depois do pico | Airflow, **Graph** de uma execução `pico-*` | as 4 tasks verdes, nenhuma vermelha ou laranja | `E7-graph-pico.png` |
+| Etapa | Arquivo | O que mostra |
+|---|---|---|
+| E1 | `E1-terminal.png` | `up` da máquina 1 (rede e volumes criados) e `ps` com tudo `healthy` |
+| E2 | `E2-terminal.png` | `up` e `ps` dos 3 workers fixos |
+| E2 | `E2-flower-3-workers.png` | Flower: `celery@worker-1`, `-2`, `-3` online |
+| E3 | `E3-terminal.png` | despausa pela API, task instances com o worker de cada uma, tabela do `resumo`, contagens no banco de destino |
+| E3 | `E3-graph-execucao.png` | Graph da execução agendada, 4 tasks em success |
+| E4 | `E4-terminal.png` | `down` dos workers fixos (`Removed`), `ps -a` sem workers, máquina 1 no ar |
+| E5 | `E5-terminal.png` | `up --scale airflow-worker=5`, `ps`, tabela ID × nome do container |
+| E5 | `E5-flower-5-workers.png` | Flower: 5 workers dinâmicos online |
+| E6 | `E6-terminal.png` | `up --scale airflow-worker=2`: 2 `Running`, 3 `Removed`, máquina 1 intacta |
+| E6 | `E6-flower-2-workers.png` | Flower: 2 online, os 3 removidos offline |
+| E7 | `E7-terminal-antes.png` | `down` dos dinâmicos, `up` do autoscaler, log com `ativos=1`, `docker ps` com 1 worker |
+| E7 | `E7-flower-antes.png` | Flower antes do pico: 1 online |
+| E7 | `E7-terminal-pico.png` | disparo das 5 execuções e log do autoscaler ao vivo (`acao=subir`, `running=10`) |
+| E7 | `E7-flower-pico.png` | Flower no pico: 5 online, 2 tasks ativas em cada |
+| E7 | `E7-flower-fim-pico.png` | Flower logo após o pico: 0 ativas, 0 falhas, 0 retries |
+| E7 | `E7-terminal-descida.png` | log filtrado (subida e 4 pares esvaziar → remover), consulta do pico (`anomalias = 0`), `docker ps` com 1 worker |
+| E7 | `E7-flower-pos-pico.png` | Flower depois do pico: 1 online |
+| E7 | `E7-execucoes-pico.png` | Browse > DAG Runs: 5 `pico-*` em success (External Trigger `True`) e a agendada do E3 (`False`) |
+| E7 | `E7-graph-pico.png` | Graph de uma execução `pico-*`, 4 tasks em success |
 
-Prints extras (não pedidos no roteiro, mas usados no relatório):
-
-| Etapa | Momento | Tela | Para quê | Arquivo |
-|---|---|---|---|---|
-| E5 | com 5 workers dinâmicos | terminal, `docker ps` | liga o nome `celery@<id>` do Flower ao container (o hostname do worker dinâmico é o ID do container) | `E5-docker-ps.png` |
-| E6 | depois de reduzir para 2 | terminal, `docker ps` | 2 workers e a máquina 1 intacta | `E6-docker-ps.png` |
-| E7 | antes do disparo | terminal, `docker ps` | 1 worker e o container do autoscaler | `E7-docker-ps-antes.png` |
-| E7 | no pico | terminal, `docker ps` | 5 workers, os 4 novos ainda em `health: starting` | `E7-docker-ps-pico.png` |
-| E7 | logo após o pico | Flower, Workers | 5 **Online**, 0 ativas, 0 falhas, tasks distribuídas | `E7-flower-fim-pico.png` |
-
-Observação sobre o P7: as execuções `pico-*` aparecem com **External Trigger = True** (criadas
-pela API, como o enunciado pede) e a do E3 com **False** (criada pelo scheduler, pelo cron das 06:00).
-
-Observação: o Flower guarda workers removidos como **Offline** até ser reiniciado; isso é
-esperado e mostra a escala descendo.
+O Flower guarda os workers que já viu, como **offline**, até ser reiniciado. Por isso a lista
+cresce de etapa em etapa; isso é esperado e mostra os workers removidos.

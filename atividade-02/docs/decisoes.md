@@ -179,13 +179,17 @@ A variável também evita caminho fixo no repo.
 
 ## Execução do pico (E7)
 
-Saiu limpo na primeira tentativa, com os parâmetros do enunciado (`disparar_pico.sh 5 20`):
-5 execuções × 3 capturas = 15 tasks de 20 s, demanda de 8 workers, limitada a 5.
+Os parâmetros do enunciado bastaram (`disparar_pico.sh 5 20`): 5 execuções × 3 capturas = 15
+tasks de 20 s, demanda de 8 workers, limitada a 5.
 
 O risco previsto era o pico acabar antes de os workers novos ficarem prontos (o boot de um worker
 do Airflow leva de 30 a 40 s), e o plano B era 10 execuções ou 60 s de atraso. Não foi preciso:
 os 5 workers chegaram a rodar 10 tasks ao mesmo tempo (`running=10`), e as 20 task instances do
 pico terminaram em `success` com `try_number = 1`.
+
+O roteiro completo (E1 a E7) foi executado duas vezes, com o mesmo resultado. A primeira rodada
+validou o roteiro; a segunda, a partir de um ambiente zerado (`down -v`), gerou as evidências do
+relatório, com prints de terminal tirados durante a execução.
 
 ## Limitações conhecidas
 
@@ -193,8 +197,8 @@ Achadas na revisão de código. Nenhuma perde task. Ficaram de fora porque a cor
 complexidade do que o laboratório pede:
 
 - **Ciclo lento ao escolher quem esvaziar.** Cada `celery inspect` roda via `docker exec` e carrega
-  o Airflow; com 5 workers, o ciclo da escolha levou 34 s no E7 (09:12:12 a 09:12:46), e nesse
-  intervalo o autoscaler não reage a um pico novo. Melhoria: um único `inspect` sem `-d`, lendo a
+  o Airflow; no E7, o ciclo da escolha levou 33 s com 5 workers (10:46:57 a 10:47:30) e 18 s com
+  2, e nesse intervalo o autoscaler não reage a um pico novo. Melhoria: um único `inspect` sem `-d`, lendo a
   resposta de todos os nós de uma vez.
 - **Demanda do worker que esvazia.** As tasks que ainda rodam num worker em esvaziamento entram na
   demanda, mas a capacidade compara só os ativos. Com tasks longas, uma task nova pode cancelar um
