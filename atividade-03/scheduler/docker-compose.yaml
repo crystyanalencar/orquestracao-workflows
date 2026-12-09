@@ -1,0 +1,56 @@
+
+# Scheduler: orquestra (API, UI, agendamento). Não executa flows.
+name: atividade03-scheduler
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      # Cria o banco "calango" (resultados do pipeline) na primeira subida.
+      - ./init-db:/docker-entrypoint-initdb.d:ro
+    # Porta exposta para os workers (outro compose, ou outra máquina)
+    # gravarem no banco calango. 5434 para não colidir com outros Postgres.
+    ports:
+      - "5434:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  prefect-server:
+    image: prefecthq/prefect:3.7.6-python3.12
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # Banco de METADADOS do Prefect (runs, agendas, blocks).
+      PREFECT_API_DATABASE_CONNECTION_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      PREFECT_SERVER_API_HOST: "0.0.0.0"
+      PREFECT_UI_API_URL: "http://localhost:4200/api"
+    command: prefect server start --host 0.0.0.0
+    ports:
+      - "4200:4200"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:4200/api/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # One-shot: cria o work pool antes dos workers subirem. Idempotente.
+  prefect-init:
+    image: prefecthq/prefect:3.7.6-python3.12
+    restart: "no"
+    depends_on:
+      prefect-server:
+        condition: service_healthy
+    environment:
+      PREFECT_API_URL: "http://prefect-server:4200/api"
+    command: prefect work-pool create calango-agro --type process --overwrite
+
+volumes:
+  pg_data:
