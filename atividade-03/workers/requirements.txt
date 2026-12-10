@@ -1,2 +1,4 @@
 # Prefect e httpx já vêm na imagem base prefecthq/prefect:3.7.6-python3.12.
-# Bibliotecas extras dos flows entram aqui (o driver do Postgres chega no passo 4).
+# Driver do Postgres para gravar a coleta no banco calango.
+# [binary] traz a libpq compilada: dispensa pacote de sistema na imagem.
+psycopg[binary]==3.3.10
