@@ -1,0 +1,2 @@
+# Prefect e httpx já vêm na imagem base prefecthq/prefect:3.7.6-python3.12.
+# Bibliotecas extras dos flows entram aqui (o driver do Postgres chega no passo 4).

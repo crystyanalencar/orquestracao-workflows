@@ -1,0 +1,13 @@
+# Workers: executam os flows. Não orquestram nem agendam.
+name: atividade03-workers
+
+services:
+  worker:
+    build: .
+    # "localhost" dentro do container é o próprio container.
+    # host.docker.internal = a máquina onde o scheduler expõe a 4200.
+    environment:
+      PREFECT_API_URL: http://host.docker.internal:4200/api
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
