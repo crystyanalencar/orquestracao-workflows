@@ -32,32 +32,52 @@ CENTAVOS = Decimal("0.01")
 
 
 def resolver_data(data_ref: str | None) -> date:
-    """Aceita data (2026-12-10) ou data e hora ISO com fuso, vinda da Automation.
+    """Aceita data (2026-12-10) ou data e hora ISO, vinda da Automation.
 
     Data e hora são convertidas para o fuso de São Paulo antes de virar data,
     igual à coleta: uma coleta às 22:00 em São Paulo é 01:00 do dia seguinte
-    em UTC.
+    em UTC. Data e hora sem fuso são lidas como horário de São Paulo.
+    Sem valor, vale hoje em São Paulo (execução manual).
     """
-    if not data_ref:
+    if data_ref is None:
         return datetime.now(FUSO).date()
-    if len(data_ref) == 10:
-        return date.fromisoformat(data_ref)
-    return datetime.fromisoformat(data_ref).astimezone(FUSO).date()
+    texto = data_ref.strip()
+    if texto in ("", "None"):
+        # Template da Automation renderizado sem valor: melhor falhar do que
+        # decidir um dia que ninguém pediu.
+        raise ValueError(f"data_ref sem valor: {data_ref!r}")
+    if len(texto) == 10:
+        return date.fromisoformat(texto)
+    instante = datetime.fromisoformat(texto)
+    if instante.tzinfo is None:
+        instante = instante.replace(tzinfo=FUSO)
+    return instante.astimezone(FUSO).date()
 
 
 def ler_apolices() -> list[dict]:
     with CARTEIRA.open(encoding="utf-8") as f:
-        return [
+        apolices = [
             {**linha,
              "limite_chuva_mm": Decimal(linha["limite_chuva_mm"]),
              "valor_segurado": Decimal(linha["valor_segurado"]),
              "fator": Decimal(linha["fator"])}
             for linha in csv.DictReader(f)
         ]
+    # Apólice repetida violaria a chave de decisao_apolice só na gravação,
+    # depois de todo o cálculo: falhar aqui deixa o motivo claro.
+    vistas = set()
+    for a in apolices:
+        if a["apolice"] in vistas:
+            raise ValueError(f"Carteira inconsistente: apólice {a['apolice']} repetida")
+        vistas.add(a["apolice"])
+    return apolices
 
 
 @task(retries=2, retry_delay_seconds=5)
 def carregar_coleta(data_ref: date) -> dict:
+    # Em banco novo a tabela ainda não existe: criar antes de ler faz a
+    # ausência de coleta virar "sem coleta", não erro de tabela inexistente.
+    banco.criar_tabelas()
     return banco.ler_coleta(data_ref)
 
 
@@ -94,7 +114,6 @@ def decidir(apolice: dict, municipio: dict | None) -> dict:
 
 @task(retries=2, retry_delay_seconds=5)
 def gravar(data_ref: date, decisoes: list[dict]) -> None:
-    banco.criar_tabelas()
     banco.gravar_decisoes(data_ref, flow_run.id, decisoes)
 
 

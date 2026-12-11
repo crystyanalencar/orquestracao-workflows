@@ -6,12 +6,6 @@ Secret Block calango-db-url: nenhum worker precisa de configuração local.
 
 Gravar um dia substitui o resultado inteiro daquela data numa transação, então
 o banco guarda sempre a última execução completa de cada dia. flow_run_id liga
-
-Compartilhado pelos flows de coleta e de indenização. A URL de conexão vem do
-Secret Block calango-db-url: nenhum worker precisa de configuração local.
-
-Gravar um dia substitui o resultado inteiro daquela data numa transação, então
-o banco guarda sempre a última execução completa de cada dia. flow_run_id liga
 cada linha à run do Prefect que a gravou (auditoria: linha -> run -> log), e
 coleta_flow_run_id liga cada decisão à coleta cujos dados ela usou.
 """
@@ -96,6 +90,11 @@ def _substituir_dia(tabela: str, colunas: list[str], data_ref: date,
     # "with conectar()" faz commit ao sair sem erro e rollback se algo falhar:
     # o DELETE e os INSERTs entram juntos ou não entram.
     with conectar() as conn:
+        # Duas gravações do mesmo dia em paralelo: a segunda espera a primeira
+        # terminar. Sem isso, o DELETE dela não vê as linhas ainda não
+        # confirmadas da outra, e o INSERT colide na chave primária.
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))",
+                     (f"{tabela}:{data_ref}",))
         conn.execute(f"DELETE FROM {tabela} WHERE data_ref = %s", (data_ref,))
         with conn.cursor() as cur:
             cur.executemany(sql, registros)
