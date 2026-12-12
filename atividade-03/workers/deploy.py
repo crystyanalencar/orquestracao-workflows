@@ -1,14 +1,17 @@
 """
-deploy.py — registra os deployments e a Automation que liga coleta e indenização.
+deploy.py — registra os deployments, a Automation que liga coleta e indenização
+e o limite de taxa do OpenWeatherMap.
 
 Roda dentro da imagem dos workers, para o caminho do código registrado
 (/opt/prefect) ser o mesmo que os workers enxergam ao executar:
 
     docker compose run --rm worker python deploy.py
 
-Idempotente: deployments são atualizados pelo nome, e a Automation é recriada
-(a nova antes de apagar a antiga), então rodar de novo não duplica nada.
+Idempotente: o limite é criado ou atualizado pelo nome, deployments são
+atualizados pelo nome, e a Automation é recriada (a nova antes de apagar a
+antiga), então rodar de novo não duplica nada.
 
+  limite owm-api                 5 vagas, 0,8 vaga devolvida por segundo
   coleta-clima/coleta-diaria     todo dia às 06:00 em America/Sao_Paulo
   indenizacao/indenizacao        sem agenda; disparada pela Automation
   Automation dispara-indenizacao coleta-diaria terminou Completed ->
@@ -33,10 +36,28 @@ FUSO = "America/Sao_Paulo"
 NOME_AUTOMATION = "dispara-indenizacao"
 ORIGEM = str(Path(__file__).resolve().parent)    # /opt/prefect dentro da imagem
 
+# Limite de taxa das chamadas ao OpenWeatherMap (plano gratuito: 60 por minuto).
+# Cada chamada ocupa uma vaga e as vagas voltam a DECAIMENTO_OWM por segundo:
+# no primeiro minuto passam no máximo 5 + 0,8 × 60 = 53 chamadas, depois 48 por
+# minuto. O nome é o que flows/coleta.py usa em rate_limit().
+NOME_LIMITE_OWM = "owm-api"
+VAGAS_OWM = 5
+DECAIMENTO_OWM = 0.8
+
 # Pool do tipo process de propósito: o worker roda num container cuja imagem
 # já traz o código. ignore_warnings silencia a sugestão de usar .serve.
 OPCOES = dict(work_pool_name=WORK_POOL, tags=["calango-agro"],
               print_next_steps=False, ignore_warnings=True)
+
+
+def criar_limite_owm() -> None:
+    """Cria o limite ou corrige vagas e taxa se ele já existir."""
+    with get_client(sync_client=True) as client:
+        client.upsert_global_concurrency_limit_by_name(
+            name=NOME_LIMITE_OWM,
+            limit=VAGAS_OWM,
+            slot_decay_per_second=DECAIMENTO_OWM,
+        )
 
 
 def registrar_deployments():
@@ -104,8 +125,12 @@ if __name__ == "__main__":
     if ORIGEM != "/opt/prefect":
         sys.exit(f"Rode dentro da imagem: docker compose run --rm worker python deploy.py "
                  f"(caminho atual: {ORIGEM})")
+    # Antes dos deployments: a coleta exige o limite (strict=True), então não
+    # pode existir agenda sem ele.
+    criar_limite_owm()
     coleta_id, indenizacao_id = registrar_deployments()
     recriar_automation(coleta_id, indenizacao_id)
+    print(f"Limite {NOME_LIMITE_OWM}: {VAGAS_OWM} vagas, {DECAIMENTO_OWM} por segundo.")
     print(f"Deployments no pool {WORK_POOL}: coleta-clima/coleta-diaria "
           f"(06:00 {FUSO}) e indenizacao/indenizacao (sem agenda).")
     print(f"Automation {NOME_AUTOMATION}: coleta Completed -> indenizacao.")

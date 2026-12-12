@@ -16,6 +16,10 @@ do ar, chave inválida): o flow termina Failed sem gravar. A falha de uma única
 fonte conta como falha do município, então chave do OpenWeatherMap inválida
 derruba a coleta e a indenização não dispara.
 
+As consultas ao OpenWeatherMap passam pelo limite de taxa NOME_LIMITE_OWM
+(global concurrency limit do Prefect, criado pelo deploy.py): o plano gratuito
+aceita 60 chamadas por minuto, e o .map dispararia todas de uma vez.
+
 Gravar substitui o resultado do dia: a última coleta concluída de uma data é a
 que vale, e é a que a indenização disparada por ela lê.
 """
@@ -28,6 +32,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from prefect import flow, get_run_logger, task, unmapped
 from prefect.blocks.system import Secret
+from prefect.concurrency.sync import rate_limit
 from prefect.runtime import flow_run
 
 import banco
@@ -44,6 +49,9 @@ CARTEIRA = Path(__file__).resolve().parent.parent / "carteira.csv"
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 OWM_URL = "https://api.openweathermap.org/data/2.5/weather"
 NOME_SECRET_OWM = "owm-api-key"
+# Limite de taxa compartilhado por todas as runs e workers. O mesmo nome é
+# criado pelo deploy.py, que define a taxa.
+NOME_LIMITE_OWM = "owm-api"
 
 DIAS_PASSADOS = 30          # chuva acumulada: 30 dias ANTERIORES a hoje
 DIAS_PREVISAO = 7           # hoje + 6 dias
@@ -129,6 +137,10 @@ def buscar_owm(municipio: dict) -> float:
     # A chave é lida aqui dentro para nunca ser parâmetro de task (parâmetros
     # ficam registrados no Prefect).
     chave = Secret.load(NOME_SECRET_OWM).get()
+    # Espera uma vaga do limite de taxa antes de cada chamada, inclusive nos
+    # retries. strict=True: sem o limite criado, falha em vez de seguir sem
+    # limite (o padrão só registra um aviso e dispara tudo de uma vez).
+    rate_limit(NOME_LIMITE_OWM, strict=True)
     dados = _get("OpenWeatherMap", municipio, OWM_URL, {
         "lat": municipio["latitude"],
         "lon": municipio["longitude"],
