@@ -11,6 +11,10 @@ Status por município:
             de chuva (somar ausência como 0 mm subestima a chuva e paga indevido)
   ok        demais casos
 
+As temperaturas são arredondadas a uma casa decimal antes da comparação: a
+regra usa o mesmo valor que vai para o log e para o banco (numeric(4,1)), então
+a linha gravada reproduz a decisão.
+
 Mais de LIMITE_FALHAS dos municípios em falha indica problema geral (API fora
 do ar, chave inválida): o flow termina Failed sem gravar. A falha de uma única
 fonte conta como falha do município, então chave do OpenWeatherMap inválida
@@ -21,17 +25,20 @@ As consultas ao OpenWeatherMap passam pelo limite de taxa NOME_LIMITE_OWM
 aceita 60 chamadas por minuto, e o .map dispararia todas de uma vez.
 
 Gravar substitui o resultado do dia: a última coleta concluída de uma data é a
-que vale, e é a que a indenização disparada por ela lê.
+que vale. A indenização disparada por uma coleta lê só as linhas gravadas por
+ela (flow_run_id).
 """
 import csv
 import logging
 from datetime import date, datetime
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import httpx
 from prefect import flow, get_run_logger, task, unmapped
 from prefect.blocks.system import Secret
+from prefect.client.orchestration import get_client
 from prefect.concurrency.sync import rate_limit
 from prefect.runtime import flow_run
 
@@ -53,10 +60,11 @@ NOME_SECRET_OWM = "owm-api-key"
 # criado pelo deploy.py, que define a taxa.
 NOME_LIMITE_OWM = "owm-api"
 
-DIAS_PASSADOS = 30          # chuva acumulada: 30 dias ANTERIORES a hoje
-DIAS_PREVISAO = 7           # hoje + 6 dias
-LIMITE_DIF_TEMP_C = 3.0     # acima disso, município suspeito
-LIMITE_FALHAS = 0.20        # acima disso, a coleta inteira falha
+DIAS_PASSADOS = 30                  # chuva acumulada: 30 dias ANTERIORES a hoje
+DIAS_PREVISAO = 7                   # hoje + 6 dias
+LIMITE_DIF_TEMP_C = Decimal("3.0")  # acima disso, município suspeito
+CASA_TEMP = Decimal("0.1")          # precisão da temperatura no log e no banco
+LIMITE_FALHAS = 0.20                # acima disso, a coleta inteira falha
 TIMEOUT_S = 15
 
 # Espera crescente com variação aleatória: depois de um bloqueio por excesso de
@@ -82,6 +90,30 @@ def ler_municipios() -> list[dict]:
     if not unicos:
         raise ValueError(f"Carteira sem municípios: {CARTEIRA}")
     return list(unicos.values())
+
+
+def exigir_limite_ativo() -> None:
+    """Falha se o limite de taxa do OpenWeatherMap estiver desativado.
+
+    rate_limit(strict=True) só pega limite inexistente: limite desativado é
+    ignorado em silêncio e as chamadas sairiam todas de uma vez.
+    """
+    with get_client(sync_client=True) as client:
+        limite = client.read_global_concurrency_limit_by_name(NOME_LIMITE_OWM)
+    if not limite.active:
+        raise RuntimeError(
+            f"Limite de taxa {NOME_LIMITE_OWM} desativado: reative na UI "
+            f"(Concurrency) ou rode o deploy.py"
+        )
+
+
+def arredondar_temp(valor: float) -> Decimal:
+    """Uma casa decimal, metade para longe do zero, como o numeric do Postgres.
+
+    Decimal(str(...)) parte do valor como a API o escreveu (28.05, não
+    28.0499999...), então o arredondamento não depende da representação binária.
+    """
+    return Decimal(str(valor)).quantize(CASA_TEMP, rounding=ROUND_HALF_UP)
 
 
 def _get(fonte: str, municipio: dict, url: str, params: dict) -> dict:
@@ -163,6 +195,14 @@ def consolidar(municipio: dict, futuro_om, futuro_owm) -> dict:
     except Exception as erro:
         erros.append(str(erro))
 
+    # Arredonda uma vez, antes da regra: comparar o valor bruto deixaria um
+    # município suspeito com temperaturas que, gravadas, diferem exatamente
+    # 3,0 °C (25.0 contra 28.04), e a subtração em float também erra a borda
+    # (18.1 - 15.1 > 3.0).
+    for campo in ("temp_open_meteo", "temp_owm"):
+        if linha.get(campo) is not None:
+            linha[campo] = arredondar_temp(linha[campo])
+
     if erros:
         linha["status"] = "falha"
         linha["erro"] = "; ".join(erros)
@@ -186,6 +226,7 @@ def coleta() -> dict:
     # Data no fuso de São Paulo: o container roda em UTC.
     data_ref = datetime.now(FUSO).date()
     municipios = ler_municipios()
+    exigir_limite_ativo()
     logger.info("Coleta de %s: %d municípios", data_ref, len(municipios))
 
     # .map dispara uma task por município, em paralelo, para cada fonte.
@@ -198,7 +239,7 @@ def coleta() -> dict:
     falhas = [l for l in linhas if l["status"] == "falha"]
     suspeitos = [l for l in linhas if l["status"] == "suspeito"]
     for l in suspeitos:
-        logger.warning("Suspeito: %s/%s (Open-Meteo %.1f °C, OWM %.1f °C, %d dias sem dado de chuva)",
+        logger.warning("Suspeito: %s/%s (Open-Meteo %s °C, OWM %s °C, %d dias sem dado de chuva)",
                        l["municipio"], l["uf"], l["temp_open_meteo"], l["temp_owm"],
                        l["dias_sem_dado"])
     for l in falhas:

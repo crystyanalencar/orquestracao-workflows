@@ -1,9 +1,14 @@
 """
 flows/indenizacao.py — decisão diária sobre cada apólice da carteira.
 
-Não consulta API nem chama a coleta: recebe só a data de referência e lê do
-banco a coleta gravada para ela. Disparado por Automation quando a coleta
-termina Completed; também roda à mão para reprocessar um dia.
+Não consulta API nem chama a coleta: lê do banco a coleta já gravada.
+Duas formas de escolher qual coleta usar:
+  coleta_flow_run_id  id da run de coleta; usa exatamente as linhas que ela
+                      gravou. É o que a Automation passa quando a coleta
+                      termina Completed.
+  data_ref            data de referência; usa a coleta gravada para o dia.
+                      Para reprocessar um dia à mão.
+Sem nenhum dos dois, vale a coleta de hoje em São Paulo.
 
 Decisão por apólice, nesta ordem:
   conferencia   município suspeito, com falha ou sem coleta: não gera
@@ -31,21 +36,29 @@ PREVISAO_ALERTA_MM = Decimal("5")     # previsão abaixo disso mantém o alerta
 CENTAVOS = Decimal("0.01")
 
 
+def _texto_informado(nome: str, valor: str) -> str:
+    """Valor de parâmetro sem espaços; erro se vier vazio ou "None".
+
+    Parâmetro preenchido por template que renderizou sem valor chega como
+    texto vazio ou "None": melhor falhar do que decidir algo que ninguém pediu.
+    """
+    texto = valor.strip()
+    if texto in ("", "None"):
+        raise ValueError(f"{nome} sem valor: {valor!r}")
+    return texto
+
+
 def resolver_data(data_ref: str | None) -> date:
-    """Aceita data (2026-12-10) ou data e hora ISO, vinda da Automation.
+    """Aceita data (2026-12-10) ou data e hora ISO.
 
     Data e hora são convertidas para o fuso de São Paulo antes de virar data,
-    igual à coleta: uma coleta às 22:00 em São Paulo é 01:00 do dia seguinte
-    em UTC. Data e hora sem fuso são lidas como horário de São Paulo.
-    Sem valor, vale hoje em São Paulo (execução manual).
+    igual à coleta: 22:00 em São Paulo é 01:00 do dia seguinte em UTC. Data e
+    hora sem fuso são lidas como horário de São Paulo.
+    Sem valor, vale hoje em São Paulo.
     """
     if data_ref is None:
         return datetime.now(FUSO).date()
-    texto = data_ref.strip()
-    if texto in ("", "None"):
-        # Template da Automation renderizado sem valor: melhor falhar do que
-        # decidir um dia que ninguém pediu.
-        raise ValueError(f"data_ref sem valor: {data_ref!r}")
+    texto = _texto_informado("data_ref", data_ref)
     if len(texto) == 10:
         return date.fromisoformat(texto)
     instante = datetime.fromisoformat(texto)
@@ -73,12 +86,19 @@ def ler_apolices() -> list[dict]:
     return apolices
 
 
+# Em banco novo a tabela ainda não existe: criar antes de ler faz a ausência
+# de coleta virar "sem coleta", não erro de tabela inexistente.
+
 @task(retries=2, retry_delay_seconds=5)
 def carregar_coleta(data_ref: date) -> dict:
-    # Em banco novo a tabela ainda não existe: criar antes de ler faz a
-    # ausência de coleta virar "sem coleta", não erro de tabela inexistente.
     banco.criar_tabelas()
     return banco.ler_coleta(data_ref)
+
+
+@task(retries=2, retry_delay_seconds=5)
+def carregar_coleta_da_run(coleta_flow_run_id: str) -> tuple[date | None, dict]:
+    banco.criar_tabelas()
+    return banco.ler_coleta_da_run(coleta_flow_run_id)
 
 
 def decidir(apolice: dict, municipio: dict | None) -> dict:
@@ -117,13 +137,32 @@ def gravar(data_ref: date, decisoes: list[dict]) -> None:
     banco.gravar_decisoes(data_ref, flow_run.id, decisoes)
 
 
-@flow(name="indenizacao")
-def indenizacao(data_ref: str | None = None) -> dict:
-    logger = get_run_logger()
+def obter_coleta(data_ref: str | None, coleta_flow_run_id: str | None) -> tuple[date, dict]:
+    """Dia e coleta indexada por (municipio, uf), conforme o parâmetro informado."""
+    if coleta_flow_run_id is not None:
+        if data_ref is not None:
+            raise ValueError("Informe data_ref ou coleta_flow_run_id, não os dois: "
+                             "o dia sai da própria coleta")
+        run_id = _texto_informado("coleta_flow_run_id", coleta_flow_run_id)
+        dia, coleta = carregar_coleta_da_run(run_id)
+        if not coleta:
+            # A gravação substitui o dia inteiro: se outra coleta do mesmo dia
+            # gravou depois, as linhas desta run não existem mais.
+            raise RuntimeError(f"Coleta {run_id} sem linhas gravadas: "
+                               "falhou ou foi substituída por outra coleta do mesmo dia")
+        return dia, coleta
+
     dia = resolver_data(data_ref)
     coleta = carregar_coleta(dia)
     if not coleta:
         raise RuntimeError(f"Sem coleta gravada para {dia}: nada a decidir")
+    return dia, coleta
+
+
+@flow(name="indenizacao")
+def indenizacao(data_ref: str | None = None, coleta_flow_run_id: str | None = None) -> dict:
+    logger = get_run_logger()
+    dia, coleta = obter_coleta(data_ref, coleta_flow_run_id)
 
     decisoes = [decidir(a, coleta.get((a["municipio"], a["uf"])))
                 for a in ler_apolices()]

@@ -63,6 +63,10 @@ COLUNAS_DECISAO = [
     "limite_chuva_mm", "valor_indenizacao", "motivo", "coleta_flow_run_id",
 ]
 
+# Colunas que a indenização lê da coleta.
+SELECT_COLETA = ("SELECT data_ref, municipio, uf, status, chuva_30d_mm, previsao_7d_mm, "
+                 "flow_run_id FROM coleta_municipio")
+
 
 def conectar() -> psycopg.Connection:
     return psycopg.connect(Secret.load(NOME_SECRET_DB).get())
@@ -110,12 +114,26 @@ def gravar_decisoes(data_ref: date, flow_run_id: str, linhas: list[dict]) -> Non
     _substituir_dia("decisao_apolice", COLUNAS_DECISAO, data_ref, flow_run_id, linhas)
 
 
+def _indexar(linhas: list[dict]) -> dict[tuple[str, str], dict]:
+    return {(l["municipio"], l["uf"]): l for l in linhas}
+
+
 def ler_coleta(data_ref: date) -> dict[tuple[str, str], dict]:
     """Coleta de data_ref indexada por (municipio, uf); vazio se não houver."""
     with conectar() as conn, conn.cursor(row_factory=dict_row) as cur:
-        cur.execute(
-            "SELECT municipio, uf, status, chuva_30d_mm, previsao_7d_mm, flow_run_id "
-            "FROM coleta_municipio WHERE data_ref = %s",
-            (data_ref,),
-        )
-        return {(l["municipio"], l["uf"]): l for l in cur.fetchall()}
+        cur.execute(f"{SELECT_COLETA} WHERE data_ref = %s", (data_ref,))
+        return _indexar(cur.fetchall())
+
+
+def ler_coleta_da_run(flow_run_id: str) -> tuple[date | None, dict[tuple[str, str], dict]]:
+    """Data e linhas gravadas pela coleta flow_run_id, indexadas por (municipio, uf).
+
+    (None, {}) se essa run não gravou (terminou Failed) ou se outra coleta do
+    mesmo dia já substituiu a gravação dela.
+    """
+    with conectar() as conn, conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(f"{SELECT_COLETA} WHERE flow_run_id = %s", (flow_run_id,))
+        linhas = cur.fetchall()
+    if not linhas:
+        return None, {}
+    return linhas[0]["data_ref"], _indexar(linhas)
