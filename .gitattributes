@@ -1,0 +1,6 @@
+# Texto sempre com LF: clone no Windows fora do WSL não gera .env e scripts com CRLF.
+* text=auto eol=lf
+# CSV como fornecido (carteira.csv vem com CRLF; o módulo csv lê os dois).
+*.csv -text
+*.png binary
+*.pdf binary
