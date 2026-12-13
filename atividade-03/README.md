@@ -142,7 +142,7 @@ cd orquestracao-workflows/atividade-03
 cd scheduler
 cp .env.example .env
 docker compose up -d
-docker compose ps        # postgres e prefect-server "healthy"; prefect-init sai com 0
+docker compose ps -a     # postgres e prefect-server "healthy"; prefect-init "Exited (0)"
 ```
 
 UI: <http://localhost:4200>. O `prefect-init` cria o work pool `calango-agro`; o banco
@@ -158,7 +158,7 @@ docker compose build
 Gravar os Secret Blocks (a chave é digitada sem aparecer na tela nem no histórico):
 
 ```bash
-read -rs OWM_API_KEY && export OWM_API_KEY
+read -rsp "Chave do OpenWeatherMap: " OWM_API_KEY && echo && export OWM_API_KEY
 export CALANGO_DB_URL=postgresql://prefect:prefect@host.docker.internal:5434/calango
 docker compose run --rm -e OWM_API_KEY -e CALANGO_DB_URL worker python criar_secret.py
 unset OWM_API_KEY
@@ -235,7 +235,10 @@ O resultado de cada dia fica no banco `calango`, em duas tabelas com chave pela 
 - `decisao_apolice`: por apólice, decisão, valores usados, limite, indenização, motivo,
   `coleta_flow_run_id` e `flow_run_id` da indenização.
 
-Decisões de um dia com os dados que as sustentaram (na pasta `scheduler`):
+Decisões de um dia com os dados que as sustentaram, na pasta `scheduler`. As tabelas são criadas
+na primeira gravação, então a consulta só funciona depois de pelo menos uma coleta concluída. A
+data usada é a de hoje em São Paulo; para outro dia, troque `$(TZ=America/Sao_Paulo date +%F)`
+por uma data fixa, como `2026-12-12`:
 
 ```bash
 docker compose exec postgres psql -U prefect -d calango -P pager=off -c "
@@ -246,7 +249,7 @@ FROM decisao_apolice d
 LEFT JOIN coleta_municipio c
   ON c.data_ref = d.data_ref AND c.municipio = d.municipio AND c.uf = d.uf
  AND c.flow_run_id = d.coleta_flow_run_id
-WHERE d.data_ref = '2026-12-12'
+WHERE d.data_ref = '$(TZ=America/Sao_Paulo date +%F)'
 ORDER BY d.apolice;"
 ```
 
@@ -262,7 +265,7 @@ larga: em terminal estreito as linhas quebram.
 | Coleta com sucesso | rodar `coleta-diaria` | Completed; log com suspeitos e falhas; Automation dispara `indenizacao`, que loga indenizações, alertas e conferências |
 | Retry real | coleta agendada de 11/12 | timeout do Open-Meteo em Januária/MG, "Retry 1/3" em 10 s, run Completed |
 | Run atrasada | `docker compose stop worker`, `docker compose run --rm worker prefect deployment run coleta-clima/coleta-diaria --start-in "1 minute"`, esperar uns 2 min, `docker compose start worker` | a run vira Late uns 20 s depois do horário e a fila aparece sem worker; ao voltar, o worker pega a run em segundos, a coleta termina Completed e a indenização dispara |
-| Chave inválida | `OWM_API_KEY=invalida docker compose run --rm -e OWM_API_KEY worker python criar_secret.py` e rodar `coleta-diaria` | todas as consultas ao OWM falham depois das novas tentativas (HTTP 401, sem URL no log; a run leva uns 2 min), 100% > 20%, coleta Failed, nada gravado, indenização não dispara. Depois, regravar a chave real: `read -rs OWM_API_KEY && export OWM_API_KEY`, `docker compose run --rm -e OWM_API_KEY worker python criar_secret.py`, `unset OWM_API_KEY` |
+| Chave inválida | `OWM_API_KEY=invalida docker compose run --rm -e OWM_API_KEY worker python criar_secret.py` e rodar `coleta-diaria` | todas as consultas ao OWM falham depois das novas tentativas (HTTP 401, sem URL no log; a run leva uns 2 min), 100% > 20%, coleta Failed, nada gravado, indenização não dispara. Depois, regravar a chave real: `read -rsp "Chave do OpenWeatherMap: " OWM_API_KEY && echo && export OWM_API_KEY`, `docker compose run --rm -e OWM_API_KEY worker python criar_secret.py`, `unset OWM_API_KEY` |
 | Regras de decisão e de consolidação | testes automatizados (ver [Testes](#testes)) | 17 testes ok |
 | Execução avulsa | `docker compose run --rm worker python flows/coleta.py` | coleta roda e grava, mas não dispara a indenização (a Automation só escuta o deployment) |
 
