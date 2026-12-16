@@ -1,0 +1,7 @@
+mlflow==3.18.1
+scikit-learn
+pandas
+pandera==0.36.0
+prefect==3.7.6
+fastapi==0.139.0
+sqlalchemy>=2.0,<2.1

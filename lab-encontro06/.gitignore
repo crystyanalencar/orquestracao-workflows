@@ -1,0 +1,6 @@
+.venv/
+prefect_home/
+mlflow.db
+mlartifacts/
+mlruns/
+__pycache__/

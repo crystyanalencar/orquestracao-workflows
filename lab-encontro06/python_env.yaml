@@ -1,0 +1,7 @@
+python: "3.12"
+build_dependencies:
+  - pip
+dependencies:
+  - mlflow==3.18.1
+  - scikit-learn
+  - pandas
